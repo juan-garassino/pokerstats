@@ -4,10 +4,10 @@ import numpy as np
 
 import pokerengine
 
-MAX_PLAYERS = 6
-# Default share of tables per size: heads-up and full six-handed are the formats played most and
-# the ones measured; 3-5 players are what a six-seat table looks like when it is short.
-DEFAULT_MIX = {2: 0.30, 3: 0.15, 4: 0.10, 5: 0.15, 6: 0.30}
+MAX_PLAYERS = 9
+# Default share of tables per size: heads-up, six-handed and nine-handed are the formats played
+# most; the sizes in between are what those tables look like when they are short.
+DEFAULT_MIX = {2: 0.22, 3: 0.08, 4: 0.06, 5: 0.08, 6: 0.22, 7: 0.07, 8: 0.07, 9: 0.20}
 
 
 def split_tables(tables: int, players, mix=None) -> dict:
@@ -22,7 +22,7 @@ def split_tables(tables: int, players, mix=None) -> dict:
 class MixedEnv:
     """Several `pokerengine.BatchEnv`s of different sizes behind the interface of one.
 
-    Arrays are concatenated table-wise; `final_payoff` is padded to six seats. `players_of[t]`
+    Arrays are concatenated table-wise; `final_payoff` is padded to nine seats. `players_of[t]`
     is the number of players at table t.
     """
 

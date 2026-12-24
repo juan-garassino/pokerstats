@@ -33,6 +33,9 @@ POSITIONS = {
     4: ["BTN", "SB", "BB", "CO"],
     5: ["BTN", "SB", "BB", "UTG", "CO"],
     6: ["BTN", "SB", "BB", "UTG", "HJ", "CO"],
+    7: ["BTN", "SB", "BB", "UTG", "LJ", "HJ", "CO"],
+    8: ["BTN", "SB", "BB", "UTG", "UTG1", "LJ", "HJ", "CO"],
+    9: ["BTN", "SB", "BB", "UTG", "UTG1", "MP", "LJ", "HJ", "CO"],
 }
 # One name per hand, short enough for a seat, used in the seat, on the felt and in the feed.
 HAND_LABEL = {
@@ -40,7 +43,7 @@ HAND_LABEL = {
     "Straight": "straight", "Flush": "flush", "FullHouse": "full house", "FourOfAKind": "quads",
     "StraightFlush": "str. flush",
 }
-NAMES = ["Hero", "Ada", "Boole", "Curie", "Dirac", "Euler"]
+NAMES = ["Hero", "Ada", "Boole", "Curie", "Dirac", "Euler", "Fermi", "Gauss", "Hertz"]
 DEFAULT_STYLES = ["tight", "loose", "station", "nit", "maniac", "tight"]
 
 # Palette. Hex colours; rich maps them to the nearest of 256 when truecolor is missing.
@@ -49,15 +52,20 @@ FELT, BETLINE, SLOT, RAIL = "#0e5f3c", "#0c5435", "#0a4a2e", "#a8834a"
 PLATE, INK, DARK, CARD, BUTTON = "#23252c", "#e8e6df", "#16161a", "#f5f2e9", "#d9d4c4"
 GOLD, MINT, WIN, RED = "#f2c14e", "#8fd3a8", "#3ddc84", "#d7263d"
 SKY, ORANGE, UP, DOWN = "#7cc4f5", "#f59a4a", "#5fae7c", "#c46a70"
+EDGE, EDGE_OUT = "#6b6257", "grey27"                                          # a seat's outline; folded
 SUIT_COLOR = {"c": "#0f8a4b", "d": "#1b65d6", "h": "#d7263d", "s": DARK}      # on a card face
 LOG_COLOR = {"c": "#3ddc84", "d": "#5aa2ff", "h": "#ff5f6b", "s": INK}        # on the terminal background
 DIM_CARD = "#9c998f on #b8b4a8"                                               # a card that lost
 BADGE = {"BTN": f"bold {DARK} on {BUTTON}", "SB": f"bold {SKY} on grey23", "BB": f"bold {ORANGE} on grey23"}
 
-# Geometry, in terminal cells. Table + gap + feed = 100 columns.
-TABLE_W, POD_W, FEED_W, GAP = 67, 21, 31, 2
+# Geometry, in terminal cells. Up to six players: table + gap + feed = 100 columns.
+TABLE_W, POD_W, FEED_W, GAP = 67, 19, 31, 2
 BOARD_COL = 21                      # pot tile, board and status are centred as one group
-POD_COLS = {1: [23], 2: [6, 40], 3: [0, 23, 46]}
+POD_COLS = {1: [24], 2: [8, 40], 3: [1, 24, 47]}
+# Seven to nine players: the table takes the full width and the feed moves underneath it.
+BIG_W, BIG_BOARD_COL = 99, 32
+BIG_POD_COLS = {3: [20, 40, 60], 4: [10, 30, 50, 70], 5: [0, 20, 40, 60, 80]}
+FEED_COLUMNS, FEED_LINES = 3, 3     # the feed under a big table
 # Seats as (top row, bottom row), each left to right, so play runs clockwise from the hero at the bottom.
 SEATING = {
     2: ([1], [0]),
@@ -65,6 +73,9 @@ SEATING = {
     4: ([1, 2], [0, 3]),
     5: ([2, 3], [1, 0, 4]),
     6: ([2, 3, 4], [1, 0, 5]),
+    7: ([2, 3, 4, 5], [1, 0, 6]),
+    8: ([3, 4, 5, 6], [2, 1, 0, 7]),
+    9: ([3, 4, 5, 6], [2, 1, 0, 8, 7]),
 }
 
 
@@ -109,10 +120,10 @@ def put(row: Text, col: int, piece: Text, bg: str = "") -> Text:
     return Text.assemble(row[:col], piece, row[col + piece.cell_len:])
 
 
-def felt_rows() -> list:
+def felt_rows(width: int = TABLE_W) -> list:
     """The table: a thin rounded brass rail around solid green felt. The felt's outer ring (the top and
     bottom rows, where bets sit, and two cells at each end) is a shade darker than its centre."""
-    inner = TABLE_W - 2
+    inner = width - 2
     ring = Text.assemble(("│", RAIL), (" " * inner, f"on {BETLINE}"), ("│", RAIL))
     centre = Text.assemble(("│", RAIL), ("  ", f"on {BETLINE}"), (" " * (inner - 4), f"on {FELT}"),
                            ("  ", f"on {BETLINE}"), ("│", RAIL))
@@ -208,9 +219,11 @@ class TableView:
         return [card_name(c) for c in self.game.board]
 
     # ── drawing ───────────────────────────────────────────────────────────
-    def pod(self, i: int) -> tuple:
-        """A seat, two rows of POD_W cells: a plate (position, name, stack, session winnings) and a line with
-        the hole cards and what the seat is doing: its action and size, what it owes, or its hand at showdown."""
+    def pod(self, i: int) -> list:
+        """A seat: a box four rows tall and POD_W cells wide, outlined like the rail. The position sits on the
+        top border and what the seat is doing (its action and size, what it owes, or its hand at showdown) on
+        the bottom one. Inside: a plate (name, stack, session winnings or this hand's result), then the hole
+        cards. The outline is gold for the seat to act, green for a winner, red when all-in, dim when folded."""
         seat, game = self.seats[i], self.game
         folded, done = game.folded[i], game.done
         acting = not done and game.to_act == i
@@ -243,31 +256,39 @@ class TableView:
                 tail = ("▲" if net > 0 else "▼") + short(abs(net), 3)
                 tail_style = "grey42" if folded else (UP if net > 0 else DOWN) if plain else ink
             money = [(f"{short(game.stacks[i] / self.bb):>4} ", f"{ink} on {bg}"), (f"{tail:<4.4}", f"{tail_style} on {bg}")]
-        plate = Text.assemble(
-            (f"{pos:^5}", "grey50 on grey19" if folded else BADGE.get(pos, "bold grey70 on grey23")),
-            (f"{mark}{seat.name:<5.5} ", f"bold {ink} on {bg}"),
-            *money,
-        )
+        badge = (f"{pos:^5}", "grey50 on grey19" if folded else BADGE.get(pos, "bold grey70 on grey23"))
+        name = (f"{mark}{seat.name:<5.5}", f"bold {ink} on {bg}")
+        pad = (" ", f"on {bg}")
+        edge = EDGE_OUT if folded else EDGE if plain else bg
+        side = ("│", edge)
 
         if folded:
-            return plate, Text(f"{' folded':<{POD_W}}", style="grey35")
-        lost = showdown and not winner
-        if show:
-            first, second = (card_tile(c, lost or (winner and showdown and c not in self.winning_cards))
-                             for c in self.holes[i])
+            cards, doing = Text(" " * (POD_W - 2)), Text("folded", style="grey35")
         else:
-            first, second = hidden_tile(), hidden_tile()
-        if acting:
-            owed = f"{self.num(game.to_call)} to call" if game.to_call else "to act"
-            doing = Text(owed if len(owed) <= 11 else f"call {self.num(game.to_call)}?", style=GOLD)
-        elif seat.note.plain:
-            doing = seat.note
-        elif not done and game.street == 0 and game.bets[i]:
-            doing = Text(f"post {self.num(game.bets[i])}", style="grey50")
-        else:
-            doing = Text()
-        info = Text.assemble(first, " ", second, " ", (f"{doing.plain:<11.11}", doing.style))
-        return plate, info
+            lost = showdown and not winner
+            if show:
+                first, second = (card_tile(c, lost or (winner and showdown and c not in self.winning_cards))
+                                 for c in self.holes[i])
+            else:
+                first, second = hidden_tile(), hidden_tile()
+            cards = Text.assemble(" ", first, " ", second, " " * (POD_W - 12))
+            if acting:
+                doing = Text(f"{self.num(game.to_call)} to call" if game.to_call else "to act", style=GOLD)
+            elif seat.note.plain:
+                doing = seat.note
+            elif not done and game.street == 0 and game.bets[i]:
+                doing = Text(f"post {self.num(game.bets[i])}", style="grey50")
+            else:
+                doing = Text()
+        label = doing.plain[:POD_W - 4]
+        caption = [(f" {label} ", doing.style), ("─" * (POD_W - 4 - len(label)), edge)] if label \
+            else [("─" * (POD_W - 2), edge)]
+        return [
+            Text.assemble(("╭", edge), badge, ("─" * (POD_W - 7), edge), ("╮", edge)),
+            Text.assemble(side, name, pad, *money, pad, side),
+            Text.assemble(side, cards, side),
+            Text.assemble(("╰", edge), *caption, ("╯", edge)),
+        ]
 
     def chips(self, i: int) -> tuple:
         """What a seat has on the betting line in front of it: the dealer button, then its bet this street."""
@@ -282,7 +303,7 @@ class TableView:
 
     def status(self) -> list:
         """Three lines beside the board: the street and who is to act, or how the hand ended."""
-        game, width = self.game, TABLE_W - BOARD_COL - 28
+        game, width = self.game, 18
         if not game.done:
             return [Text(STREET_NAMES[game.street], style=f"bold {MINT}"),
                     Text(f"▶ {self.seats[game.to_act].name}", style=f"bold {INK}"), Text()]
@@ -305,46 +326,68 @@ class TableView:
                 Text(who[:width], style=f"bold {WIN}"), Text(how[:width], style="#cfe8d8")]
 
     def table_rows(self) -> list:
-        """The table as eleven fixed-width rows: seats above and below the felt; pot, board and status on it."""
-        game = self.game
-        rows = [Text(" " * TABLE_W), Text(" " * TABLE_W), *felt_rows(), Text(" " * TABLE_W), Text(" " * TABLE_W)]
-        for seats, plate_row, info_row, bet_row in ((SEATING[self.n][0], 0, 1, 3), (SEATING[self.n][1], 10, 9, 7)):
-            for col, i in zip(POD_COLS[len(seats)], seats):
-                plate, info = self.pod(i)
+        """The table as fifteen fixed-width rows: boxed seats above and below the felt; pot, board and status
+        on it."""
+        game, big = self.game, self.n > 6
+        width, board_col, pod_cols = (BIG_W, BIG_BOARD_COL, BIG_POD_COLS) if big else (TABLE_W, BOARD_COL, POD_COLS)
+        top, bottom = SEATING[self.n]
+        blank = Text(" " * width)
+        rows = [*[blank.copy() for _ in range(4)], *felt_rows(width), *[blank.copy() for _ in range(4)]]
+        first, last = 3, width - 3          # the felt inside its darker ring
+
+        for seats, box_row, bet_row in ((top, 0, 5), (bottom, 11, 9)):
+            for col, i in zip(pod_cols[len(seats)], seats):
+                for k, piece in enumerate(self.pod(i)):
+                    rows[box_row + k] = put(rows[box_row + k], col, piece)
                 button, bet = self.chips(i)
-                rows[plate_row] = put(rows[plate_row], col, plate)
-                rows[info_row] = put(rows[info_row], col, info)
-                rows[bet_row] = put(rows[bet_row], col + 5, button, BETLINE)
-                rows[bet_row] = put(rows[bet_row], col + 9, bet, BETLINE)
+                at = min(max(col + 4, first), last - 11)
+                rows[bet_row] = put(rows[bet_row], at, button, BETLINE)
+                rows[bet_row] = put(rows[bet_row], at + 4, bet, BETLINE)
 
         label = f"POT {self.num(game.pot)}"
-        width = max(9, len(label) + 2)
-        tile = slab(Text(f"{label:^{width}}", style=f"bold {CARD} on {SLOT}"), SLOT)
+        tile_w = max(9, len(label) + 2)
+        tile = slab(Text(f"{label:^{tile_w}}", style=f"bold {CARD} on {SLOT}"), SLOT)
         board = board_rows(self.board_cards(), self.winning_cards if game.done else set())
+        status = self.status()
         for k in range(3):
-            rows[4 + k] = put(rows[4 + k], BOARD_COL - 2 - width, tile[k], FELT)
-            rows[4 + k] = put(rows[4 + k], BOARD_COL, board[k], FELT)
-            rows[4 + k] = put(rows[4 + k], BOARD_COL + 27, self.status()[k], FELT)
+            rows[6 + k] = put(rows[6 + k], board_col - 2 - tile_w, tile[k], FELT)
+            rows[6 + k] = put(rows[6 + k], board_col, board[k], FELT)
+            rows[6 + k] = put(rows[6 + k], board_col + 27, status[k], FELT)
         return rows
 
-    def feed_rows(self, height: int, width: int) -> list:
-        """A header and the latest actions, newest at the bottom: the only bold line, older ones fade."""
-        rows = [Text.assemble(("♠", INK), ("♥", LOG_COLOR["h"]), ("♦", LOG_COLOR["d"]), ("♣", LOG_COLOR["c"]),
-                              (f" HAND {self.hand_no}", f"bold {INK}"),
-                              (f" · blinds {self.num(self.sb)}/{self.num(self.bb)}", "grey50"))]
-        lines = self.log[-(height - 1):]
+    def feed_header(self) -> Text:
+        return Text.assemble(("♠", INK), ("♥", LOG_COLOR["h"]), ("♦", LOG_COLOR["d"]), ("♣", LOG_COLOR["c"]),
+                             (f" HAND {self.hand_no}", f"bold {INK}"),
+                             (f" · blinds {self.num(self.sb)}/{self.num(self.bb)}", "grey50"))
+
+    def feed_entries(self, count: int) -> list:
+        """The latest `count` actions, oldest first; the newest is the only bold line, older ones fade."""
+        lines = self.log[-count:]
         if lines and lines[0].plain.startswith("── hand"):
-            lines = lines[1:]               # no rule straight under the header
+            lines = lines[1:]               # no rule as the very first line
+        rows = []
         for k, line in enumerate(lines):
             age = len(lines) - 1 - k
             entry = line.copy() if age < 4 else Text(line.plain, style="grey42")
             if age == 0:
                 entry.stylize("bold")
             rows.append(Text.assemble(("│", GOLD if age == 0 else "grey30"), entry))
-        rows += [Text("│", style="grey19") for _ in range(height - len(rows))]
+        return rows + [Text("│", style="grey19") for _ in range(count - len(rows))]
+
+    def feed_rows(self, height: int, width: int) -> list:
+        """The feed beside a table: a header, then the latest actions with the newest at the bottom."""
+        rows = [self.feed_header(), *self.feed_entries(height - 1)]
         for row in rows:
             row.truncate(width, overflow="crop")
         return rows
+
+    def feed_block(self) -> list:
+        """The feed under a big table: a header, then the latest actions in columns, read down each column."""
+        entries = self.feed_entries(FEED_COLUMNS * FEED_LINES)
+        column = (BIG_W + 1) // FEED_COLUMNS
+        for entry in entries:
+            entry.truncate(column, overflow="crop", pad=True)
+        return [self.feed_header()] + [Text.assemble(*entries[k::FEED_LINES]) for k in range(FEED_LINES)]
 
     def render(self) -> Group:
         """One frame. Every frame has the same height, so a Live display never jumps."""
@@ -352,7 +395,9 @@ class TableView:
             return Group()
         rows = self.table_rows()
         feed_width = min(FEED_W, self.console.width - TABLE_W - GAP)
-        if feed_width >= 16:
+        if self.n > 6:
+            rows += self.feed_block()
+        elif feed_width >= 16:
             rows = [Text.assemble(row, " " * GAP, entry)
                     for row, entry in zip(rows, self.feed_rows(len(rows), feed_width))]
         for row in rows:
@@ -515,7 +560,7 @@ def baseline_seats(players: int, styles: list, bb: int, buy_in_bb: int, seed=Non
 
 def main():
     parser = argparse.ArgumentParser(description="Watch poker hands play out in the terminal.")
-    parser.add_argument("--players", type=int, default=6, choices=range(2, 7))
+    parser.add_argument("--players", type=int, default=6, choices=range(2, 10))
     parser.add_argument("--hands", type=int, default=20)
     parser.add_argument("--delay", type=float, default=0.9, help="seconds per action (0 = as fast as possible)")
     parser.add_argument("--styles", nargs="+", default=DEFAULT_STYLES, choices=sorted(STYLES),

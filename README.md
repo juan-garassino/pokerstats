@@ -85,7 +85,7 @@ hand result in big blinds as the only reward.
 make train-mini PLAYERS=2 MINUTES=30    # short run on this machine, prints a report at the end
 make learn-test                         # learner tests
 uv run python -m pokerStats.learn.train --players 6 --minutes 600 --tables 8192 --device cuda
-make train-all MINUTES=480              # one network for every table size, 2 to 6 players
+make train-all MINUTES=480              # one network for every table size, 2 to 9 players
 bash scripts/gpu_train.sh 600           # same, on a fresh Linux GPU machine (installs Rust and uv)
 ```
 

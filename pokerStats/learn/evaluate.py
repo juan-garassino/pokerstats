@@ -165,7 +165,7 @@ def main():
     parser = argparse.ArgumentParser(description="Evaluate a checkpoint, alone or against another one.")
     parser.add_argument("--model", required=True)
     parser.add_argument("--against", default=None, help="another checkpoint for a head-to-head match")
-    parser.add_argument("--players", type=int, nargs="+", default=[2], choices=range(2, 7))
+    parser.add_argument("--players", type=int, nargs="+", default=[2], choices=range(2, 10))
     parser.add_argument("--hands-per-table", type=int, default=50)
     parser.add_argument("--quick", action="store_true", help="skip the slow matches against the baseline bots")
     opts = parser.parse_args()

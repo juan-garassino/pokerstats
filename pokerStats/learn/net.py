@@ -11,7 +11,8 @@ import torch.nn as nn
 
 from .actions import N_ACTIONS
 
-SEAT_DIM, GLOBAL_DIM, HIST_LEN, HIST_VOCAB = 6 * 11, 19, 40, 25
+SEATS, SEAT_F, GLOBAL_DIM, SLOTS, HIST_VOCAB = 9, 11, 22, 12, 37   # must match engine/src/python.rs
+SEAT_DIM, HIST_LEN = SEATS * SEAT_F, 4 * SLOTS
 VALUE_SCALE = 20.0   # value output and targets are payoffs in big blinds divided by this
 OBS_KEYS = ("hole", "board", "opp_hole", "seats", "globals", "hist_code", "hist_f")
 
@@ -61,7 +62,7 @@ class PokerNet(nn.Module):
         self.trunk = nn.Sequential(nn.Linear(3 * width, width), nn.ReLU(),
                                    *[Block(width) for _ in range(blocks)])
         self.policy = nn.Sequential(nn.Linear(width, width), nn.ReLU(), nn.Linear(width, N_ACTIONS))
-        self.opp_in = nn.Linear(5 * card_dim, width // 2)
+        self.opp_in = nn.Linear((SEATS - 1) * card_dim, width // 2)
         self.value = nn.Sequential(nn.Linear(width + width // 2, width), nn.ReLU(), nn.Linear(width, 1))
         nn.init.zeros_(self.policy[-1].weight)
         nn.init.zeros_(self.policy[-1].bias)
@@ -95,6 +96,39 @@ class PokerNet(nn.Module):
         return logp, self.value(torch.cat([x, opp], dim=-1)).squeeze(-1)
 
 
+def upgrade_six_seat_state(old: dict, new: dict) -> dict:
+    """Fit weights saved when the engine had six seats (10 history slots per street, 19 globals)
+    into the nine-seat layout. Inputs that did not exist get zero weights, so the network plays
+    2-6 players exactly as before."""
+    if old["table_in.weight"].shape == new["table_in.weight"].shape:
+        return old
+    out = {k: v.clone() for k, v in old.items()}
+    width = old["table_in.weight"].shape[0]
+    dev = old["table_in.weight"].device
+
+    table = torch.zeros(width, SEAT_DIM + GLOBAL_DIM, device=dev)
+    w = old["table_in.weight"]
+    table[:, :66] = w[:, :66]
+    table[:, 7:66:SEAT_F] *= 8 / 5                       # seats-after-button was divided by 5, now by 8
+    table[:, SEAT_DIM:SEAT_DIM + 15] = w[:, 66:81]       # pot, call, street, player count (2-6)
+    table[:, SEAT_DIM + 18:SEAT_DIM + 20] = w[:, 81:83] * 9 / 6   # players in hand / able to act
+    table[:, SEAT_DIM + 20:SEAT_DIM + 22] = w[:, 83:85]
+    out["table_in.weight"] = table
+
+    hist = torch.zeros(width, 4, SLOTS, 32, device=dev)
+    hist[:, :, :10] = old["hist_in.weight"].view(width, 4, 10, 32)
+    out["hist_in.weight"] = hist.reshape(width, HIST_LEN * 32)
+
+    emb = new["hist_emb.weight"].clone().to(dev)
+    emb[:25] = old["hist_emb.weight"]
+    out["hist_emb.weight"] = emb
+
+    opp = torch.zeros_like(new["opp_in.weight"]).to(dev)
+    opp[:, :old["opp_in.weight"].shape[1]] = old["opp_in.weight"]
+    out["opp_in.weight"] = opp
+    return out
+
+
 def save(net: PokerNet, path: str, **extra):
     torch.save({"config": net.config, "state": net.state_dict(), **extra}, path)
 
@@ -103,5 +137,5 @@ def load(path: str, device="cpu") -> tuple:
     """Returns (net, everything else stored in the checkpoint)."""
     ckpt = torch.load(path, map_location=device, weights_only=False)
     net = PokerNet(**ckpt.pop("config")).to(device)
-    net.load_state_dict(ckpt.pop("state"))
+    net.load_state_dict(upgrade_six_seat_state(ckpt.pop("state"), net.state_dict()))
     return net, ckpt

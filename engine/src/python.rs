@@ -125,10 +125,11 @@ impl Game {
 }
 
 /// Betting-history slots kept per street (the most recent ones if a street runs longer).
-const SLOTS: usize = 10;
+const SLOTS: usize = 12;
 const HIST: usize = 4 * SLOTS;
 const SEAT_F: usize = 11;
-const GLOBAL_F: usize = 19;
+const GLOBAL_F: usize = 22;
+const OPP: usize = MAX_PLAYERS - 1;
 
 #[derive(Clone, Copy, Default)]
 struct Token {
@@ -409,9 +410,9 @@ impl BatchEnv {
     /// Seats are relative to the player to act (index 0 is that player, then clockwise).
     /// - `active` (T,) bool: a decision is pending. `seat` (T,): absolute seat to act.
     /// - `hole` (T, 2), `board` (T, 5): cards 0..52, -1 for board cards not dealt.
-    /// - `opp_hole` (T, 5, 2): the other seats' cards, for a training-only value estimate.
-    /// - `seats` (T, 6, 11) float32, `globals` (T, 19) float32: stacks, bets, positions, pot.
-    /// - `hist_code` (T, 40) uint8, `hist_f` (T, 40, 3) float32: 10 action slots per street;
+    /// - `opp_hole` (T, 8, 2): the other seats' cards, for a training-only value estimate.
+    /// - `seats` (T, 9, 11) float32, `globals` (T, 22) float32: stacks, bets, positions, pot.
+    /// - `hist_code` (T, 48) uint8, `hist_f` (T, 48, 3) float32: 12 action slots per street;
     ///   code 0 is empty, else 1 + 4 * relative seat + kind (fold, check, call, raise);
     ///   floats are raise size as a pot fraction, chips added, all-in flag.
     /// - `can_fold`, `can_raise`, `to_call`, `cur_bet`, `pot`, `min_raise_to`, `max_raise_to`.
@@ -425,7 +426,7 @@ impl BatchEnv {
         let mut seat = vec![0i64; tables];
         let mut hole = vec![-1i64; tables * 2];
         let mut board = vec![-1i64; tables * 5];
-        let mut opp_hole = vec![-1i64; tables * 10];
+        let mut opp_hole = vec![-1i64; tables * OPP * 2];
         let mut seats = vec![0f32; tables * MAX_PLAYERS * SEAT_F];
         let mut globals = vec![0f32; tables * GLOBAL_F];
         let mut hist_code = vec![0u8; tables * HIST];
@@ -471,8 +472,8 @@ impl BatchEnv {
             for r in 0..n {
                 let j = (hero + r) % n;
                 if r > 0 {
-                    opp_hole[t * 10 + (r - 1) * 2] = s.hole[j][0] as i64;
-                    opp_hole[t * 10 + (r - 1) * 2 + 1] = s.hole[j][1] as i64;
+                    opp_hole[(t * OPP + r - 1) * 2] = s.hole[j][0] as i64;
+                    opp_hole[(t * OPP + r - 1) * 2 + 1] = s.hole[j][1] as i64;
                     if !s.folded[j] {
                         effective = effective.max((s.stack[j] + s.bet[j]).min(s.stack[hero] + s.bet[hero]));
                     }
@@ -487,7 +488,7 @@ impl BatchEnv {
                 f[4] = ln(s.total[j]);
                 f[5] = s.folded[j] as u8 as f32;
                 f[6] = (!s.folded[j] && s.stack[j] == 0) as u8 as f32;
-                f[7] = ((j + n - s.button) % n) as f32 / 5.0;
+                f[7] = ((j + n - s.button) % n) as f32 / 8.0;
                 f[8] = (j == s.button) as u8 as f32;
                 f[9] = (j == sb_seat) as u8 as f32;
                 f[10] = (j == bb_seat) as u8 as f32;
@@ -502,14 +503,14 @@ impl BatchEnv {
             g[5] = (s.stack[hero] as f32 / pot_now.max(1) as f32).min(20.0) / 20.0;
             g[6 + s.street] = 1.0;
             g[10 + n - 2] = 1.0;
-            g[15] = live as f32 / 6.0;
-            g[16] = can_act as f32 / 6.0;
-            g[17] = self.history[t].tokens[s.street][..self.history[t].len[s.street]]
+            g[18] = live as f32 / 9.0;
+            g[19] = can_act as f32 / 9.0;
+            g[20] = self.history[t].tokens[s.street][..self.history[t].len[s.street]]
                 .iter()
                 .filter(|k| k.kind == 3)
                 .count() as f32
                 / 5.0;
-            g[18] = ln(effective);
+            g[21] = ln(effective);
 
             let h = &self.history[t];
             for street in 0..4 {
@@ -531,7 +532,7 @@ impl BatchEnv {
         out.set_item("seat", Array1::from_vec(seat).into_pyarray(py))?;
         out.set_item("hole", Array2::from_shape_vec((tables, 2), hole).expect("shape").into_pyarray(py))?;
         out.set_item("board", Array2::from_shape_vec((tables, 5), board).expect("shape").into_pyarray(py))?;
-        out.set_item("opp_hole", Array3::from_shape_vec((tables, 5, 2), opp_hole).expect("shape").into_pyarray(py))?;
+        out.set_item("opp_hole", Array3::from_shape_vec((tables, OPP, 2), opp_hole).expect("shape").into_pyarray(py))?;
         out.set_item(
             "seats",
             Array3::from_shape_vec((tables, MAX_PLAYERS, SEAT_F), seats).expect("shape").into_pyarray(py),

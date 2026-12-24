@@ -1,4 +1,4 @@
-//! No-Limit Texas Hold'em state machine for 2 to 6 players. Chips are integers.
+//! No-Limit Texas Hold'em state machine for 2 to 9 players. Chips are integers.
 //!
 //! Rules implemented:
 //! - Heads-up the button posts the small blind, acts first preflop and last postflop.
@@ -14,7 +14,7 @@
 
 use crate::eval::evaluate;
 
-pub const MAX_PLAYERS: usize = 6;
+pub const MAX_PLAYERS: usize = 9;
 const BOARD_LEN: [usize; 4] = [0, 3, 4, 5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,14 +362,14 @@ impl State {
 
         // Layers with the same set of eligible players form one pot.
         let mut pot = 0i64;
-        let mut eligible = 0u8;
+        let mut eligible = 0u16;
         let mut prev = 0i64;
         for &level in &levels[..self.n] {
             if level == prev {
                 continue;
             }
             let mut amount = 0;
-            let mut mask = 0u8;
+            let mut mask = 0u16;
             for j in 0..self.n {
                 amount += self.total[j].min(level) - self.total[j].min(prev);
                 if !self.folded[j] && self.total[j] >= level {
@@ -390,7 +390,7 @@ impl State {
         won
     }
 
-    fn award(&self, pot: i64, eligible: u8, score: &[u32; MAX_PLAYERS], won: &mut [i64; MAX_PLAYERS]) {
+    fn award(&self, pot: i64, eligible: u16, score: &[u32; MAX_PLAYERS], won: &mut [i64; MAX_PLAYERS]) {
         if pot == 0 {
             return;
         }

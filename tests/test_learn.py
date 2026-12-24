@@ -16,7 +16,7 @@ def small_trainer(players=2, **kw):
                           device="cpu", **kw))
 
 
-@pytest.mark.parametrize("players", [2, 6])
+@pytest.mark.parametrize("players", [2, 6, 9])
 def test_every_band_choice_is_a_legal_engine_action(players):
     env = pokerengine.BatchEnv(256, players, sb=50, bb=100, seed=3, stack_range=(2000, 20000))
     rng = np.random.default_rng(0)
@@ -119,9 +119,9 @@ def test_mini_training_learns_to_beat_random_play():
 
 
 def test_one_network_trains_on_several_table_sizes_at_once():
-    trainer = Trainer(Config(players=[2, 3, 6], tables=96, steps=12, width=64, blocks=1, minibatch=512,
+    trainer = Trainer(Config(players=[2, 3, 9], tables=96, steps=12, width=64, blocks=1, minibatch=512,
                              device="cpu", lam=1.0, pool_fraction=0.3, snapshot_every=1))
-    assert sum(trainer.table_counts.values()) == 96 and set(trainer.table_counts) == {2, 3, 6}
+    assert sum(trainer.table_counts.values()) == 96 and set(trainer.table_counts) == {2, 3, 9}
     trainer.train(updates=2, log_every=100)            # second rollout plays against a past version
     trainer.net.eval()
     batch = trainer.rollout()
@@ -131,7 +131,7 @@ def test_one_network_trains_on_several_table_sizes_at_once():
     # Decisions from every table size are in the batch: the number of opponents' hole-card slots
     # filled in the value input is players - 1.
     opponents = (batch["opp_hole"][:, :, 0] >= 0).sum(axis=1)
-    assert {1, 2, 5} <= set(opponents.tolist())
+    assert {1, 2, 8} <= set(opponents.tolist())
 
 
 def test_exploiter_trains_only_against_the_frozen_target():
@@ -142,3 +142,19 @@ def test_exploiter_trains_only_against_the_frozen_target():
     assert all(torch.equal(a, b) for a, b in zip(before, target.parameters())) and not trainer.pool
     batch = trainer.rollout()
     assert 0 < len(batch["action"]) and np.isfinite(rate) and hands > 0
+
+
+def test_six_seat_checkpoints_still_load():
+    from pokerStats.learn.net import upgrade_six_seat_state
+    new = PokerNet(width=64, blocks=1).state_dict()
+    old = {k: v.clone() for k, v in new.items()}
+    old["table_in.weight"] = torch.randn(64, 6 * 11 + 19)
+    old["hist_in.weight"] = torch.randn(64, 40 * 32)
+    old["hist_emb.weight"] = torch.randn(25, 24)
+    old["opp_in.weight"] = torch.randn(32, 5 * 64)
+    up = upgrade_six_seat_state(old, new)
+    PokerNet(width=64, blocks=1).load_state_dict(up)
+    assert (up["table_in.weight"][:, 66:99] == 0).all()          # seats 7-9 start silent
+    assert (up["opp_in.weight"][:, 5 * 64:] == 0).all()
+    assert torch.equal(up["table_in.weight"][:, 0], old["table_in.weight"][:, 0])
+    assert upgrade_six_seat_state(new, new) is new

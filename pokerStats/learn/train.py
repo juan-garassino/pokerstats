@@ -15,7 +15,7 @@ from .selfplay import Config, Trainer
 
 def main():
     parser = argparse.ArgumentParser(description="Self-play PPO on the Rust engine.")
-    parser.add_argument("--players", type=int, nargs="+", default=[2], choices=range(2, 7),
+    parser.add_argument("--players", type=int, nargs="+", default=[2], choices=range(2, 10),
                         help="table size; several sizes train one network on all of them")
     parser.add_argument("--mix", type=float, nargs="+", default=None,
                         help="share of tables per size, in the order of --players (default: built-in mix)")

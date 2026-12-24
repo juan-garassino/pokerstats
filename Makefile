@@ -61,9 +61,9 @@ MINUTES ?= 30
 train-mini:
 	uv run python -m pokerStats.learn.train --players $(or $(PLAYERS),2) --minutes $(MINUTES) --out checkpoints/mini_$(or $(PLAYERS),2)p.pt
 
-# One network for every table size from 2 to 6 players
+# One network for every table size from 2 to 9 players
 train-all:
-	uv run python -m pokerStats.learn.train --players 2 3 4 5 6 --minutes $(MINUTES) --tables 4096 --out checkpoints/all_sizes.pt
+	uv run python -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --minutes $(MINUTES) --tables 4096 --out checkpoints/all_sizes.pt
 
 learn-test:
 	uv run pytest tests/test_learn.py -q

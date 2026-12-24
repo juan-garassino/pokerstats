@@ -16,7 +16,7 @@ command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh; e
 uv sync
 uv run pytest tests/test_learn.py -q
 
-ARGS=(--players 2 3 4 5 6 --minutes "$MINUTES" --tables 16384 --width 512 --blocks 3
+ARGS=(--players 2 3 4 5 6 7 8 9 --minutes "$MINUTES" --tables 16384 --width 512 --blocks 3
       --eval-every 500 --device cuda --out checkpoints/all_sizes_gpu.pt)
 if [ -n "$RESUME" ]; then
   # A resumed run keeps the checkpoint's network size and starts with a low exploration bonus.

@@ -12,7 +12,7 @@ level: against Slumbot, the public heads-up reference bot, it loses 40 BB/100 (�
 ## Done
 
 ### 1. Rules-exact simulator in Rust (`engine/`, Python module `pokerengine`)
-- No-Limit Hold'em for 2-6 players with integer chips: correct turn order (including heads-up),
+- No-Limit Hold'em for 2-9 players with integer chips: correct turn order (including heads-up),
   big-blind option, minimum raise, short all-ins that do not reopen betting, side pots, uncalled
   bets returned, odd chips.
 - The old Python environment was wrong in ways that mattered: a street ended on the first check,
@@ -74,12 +74,13 @@ bonus, always-call opponents in the mix, and 80 times more hands.
   viewer and the learner (`make engine-test`, `make engine-diff`, `make watch`, `make train-mini`,
   `make learn-test`).
 
-### 7. One network for every table size (2-6 players)
-- The network's input has the same shape at any table size (six seat slots, positions, who has
+### 7. One network for every table size (2-9 players)
+- The network's input has the same shape at any table size (nine seat slots, positions, who has
   folded, player count), so one network can play them all. `pokerStats/learn/envs.py` steps tables
-  of different sizes in one batch; `--players 2 3 4 5 6` trains on all of them
-  (`make train-all`). Default share of tables: 30% heads-up, 15% three-handed, 10% four-handed,
-  15% five-handed, 30% six-handed.
+  of different sizes in one batch; `--players 2 3 4 5 6 7 8 9` trains on all of them
+  (`make train-all`). Default share of tables: 22% heads-up, 22% six-handed, 20% nine-handed,
+  and 6-8% for each size in between. Checkpoints saved before the nine-seat change still load
+  (their weights are converted on loading).
 - Why one network: card, board and bet-sizing knowledge is shared; most six-handed pots are
   heads-up after the flop; and a six-seat table is often short-handed, which separate networks
   would not cover.
@@ -137,3 +138,21 @@ part that drives a live site is not something I will build.
   `uv sync`.
 - The Slumbot client (`python -m pokerStats.learn.slumbot`) sends only game actions to
   slumbot.com, anonymously.
+
+### 9. Second day of self-play (24 Dec) and nine-seat tables
+- **Exploitability fell.** A network trained for 40 minutes only to beat a frozen snapshot
+  (`pokerStats/learn/exploit.py`) won +54.3 BB/100 (± 5.1) heads-up from the ~160M-hand snapshot and
+  lost −13.9 (± 3.3) to the ~185M-hand one. One run each; a 40-minute exploiter is a weak attacker.
+- **Old yardsticks went flat.** Against the heads-up specialist and the baseline bots the hourly
+  readings did not move after ~158M hands, so those no longer measure progress.
+- **Slumbot:** −31.8 BB/100 (± 26.8) over 4,500 hands at ~160M hands, against −40.3 before. Not a
+  measurable change; a ~25,000-hand match is needed to see 10 points.
+- **Style (heads-up river, 185M hands):** bets 40% of no-pair hands, 30% of one-pair, 51% of two pair
+  or better. Known leak: bluffs are sized at about 122% of the pot, value bets at about 65%.
+- **Nine seats.** Engine, encoder, network and viewer handle 2-9 players. 300,000 random hands with
+  2-9 players match PokerKit at every decision and in payoffs. Six-seat checkpoints load into the
+  nine-seat layout and play 2-6 players identically. Training continues from those weights on all
+  sizes (`checkpoints/all_sizes_9.pt`).
+- **Viewer:** every seat in its own box; 15 lines for 2-6 players, 19 for 7-9.
+
+Still to do: long Slumbot match, larger network on a GPU, search at decision time, opponent memory.

@@ -40,7 +40,9 @@ POKERSTATS/
 ```
 
 ### Rust engine (`engine/`, Python module `pokerengine`)
-The source of truth for game rules. Exact No-Limit Hold'em for 2-6 players, integer chips.
+The source of truth for game rules. Exact No-Limit Hold'em for 2-9 players, integer chips
+(`MAX_PLAYERS` in `game.rs`; the encoder widths in `python.rs` and the sizes at the top of
+`pokerStats/learn/net.py` follow it).
 
 - `engine/src/game.rs` — `State`: blinds, turn order, min-raise, reopening, side pots, payoffs.
 - `engine/src/eval.rs` — 5-7 card evaluator. Cards are `0..52`, `rank = c // 4`, `suit = c % 4`
@@ -69,7 +71,7 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   must stay in sync.
 - `selfplay.py` — `Config`, `Trainer`: PPO over thousands of tables, reward = the seat's hand
   result in BB (all-ins scored by average over runouts), no shaping, pool of past versions.
-- `envs.py` — `MixedEnv`: tables of different sizes (2-6 players) stepped in one batch, so one
+- `envs.py` — `MixedEnv`: tables of different sizes (2-9 players) stepped in one batch, so one
   network trains on every size. `Config.players` is an int or a list; `DEFAULT_MIX` sets the shares.
 - `evaluate.py` — `versus_simple` (always-call, random, another net), `versus_bots`, `probe`, `report`.
   CLI: `python -m pokerStats.learn.evaluate --model A [--against B] --players 2 6`.
@@ -80,7 +82,7 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `slumbot.py` — heads-up match against Slumbot's public API:
   `python -m pokerStats.learn.slumbot --model CHECKPOINT --hands 2000`.
 - `train.py` — CLI: `make train-mini`, or `python -m pokerStats.learn.train --players 2 --minutes 30`.
-  `--players 2 3 4 5 6` (`make train-all`) trains one network for all table sizes; `--resume` continues
+  `--players 2 3 4 5 6 7 8 9` (`make train-all`) trains one network for all table sizes; `--resume` continues
   from saved weights.
 
 `scripts/gpu_train.sh MINUTES [CHECKPOINT]` sets up a fresh Linux GPU machine and trains all table

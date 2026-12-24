@@ -38,7 +38,7 @@ def test_game_rejects_illegal_actions():
         pokerengine.Game([200, 200], [0, 0, 1, 2, 3, 4, 5, 6, 7])
 
 
-@pytest.mark.parametrize("players", [2, 6])
+@pytest.mark.parametrize("players", [2, 6, 9])
 def test_batch_env_random_play_conserves_chips(players):
     tables = 512
     env = pokerengine.BatchEnv(tables, players, stack=200, sb=1, bb=2, seed=5)

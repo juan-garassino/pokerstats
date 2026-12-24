@@ -3,7 +3,7 @@ use std::time::Instant;
 
 fn main() {
     let hands = 5_000_000u64;
-    for players in [2usize, 6] {
+    for players in [2usize, 6, 9] {
         let start = Instant::now();
         let actions = random_playouts(hands, players, 1, 2, 200, 1);
         let secs = start.elapsed().as_secs_f64();
