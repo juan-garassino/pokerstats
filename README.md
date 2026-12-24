@@ -86,6 +86,7 @@ make train-mini PLAYERS=2 MINUTES=30    # short run on this machine, prints a re
 make learn-test                         # learner tests
 uv run python -m pokerStats.learn.train --players 6 --minutes 600 --tables 8192 --device cuda
 make train-all MINUTES=480              # one network for every table size, 2 to 9 players
+make highlights PLAYERS=6               # the agent's most notable hands, replayed at the table
 bash scripts/gpu_train.sh 600           # same, on a fresh Linux GPU machine (installs Rust and uv)
 ```
 

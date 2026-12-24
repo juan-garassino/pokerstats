@@ -158,3 +158,20 @@ def test_six_seat_checkpoints_still_load():
     assert (up["opp_in.weight"][:, 5 * 64:] == 0).all()
     assert torch.equal(up["table_in.weight"][:, 0], old["table_in.weight"][:, 0])
     assert upgrade_six_seat_state(new, new) is new
+
+
+def test_highlights_find_and_replay():
+    from rich.console import Console
+    from rich.live import Live
+    from pokerStats.learn import highlights
+    from pokerStats.viewer import NAMES, Seat, TableView
+    hands = highlights.find(PokerNet(width=64, blocks=1).eval(), players=3, hands=40, top=1, seed=3)
+    assert hands and hands[0]["group"] == "pot"
+    hand = hands[0]
+    assert "BIGGEST POT" in highlights.describe(hand)
+    script = [tuple(a) for a in hand["actions"]]
+    seats = [Seat(NAMES[i], highlights.Replay(script), "net", hand["stacks"][i]) for i in range(3)]
+    view = TableView(seats, delay=0, console=Console(file=open("/dev/null", "w"), width=100))
+    with Live(console=view.console, auto_refresh=False) as live:
+        view.play_hand(live, deck=list(hand["deck"]), button=hand["button"], title="replay")
+    assert not script and list(view.game.payoffs) == hand["payoffs"]     # the replay is the same hand

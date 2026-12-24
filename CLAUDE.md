@@ -79,6 +79,10 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   `python -m pokerStats.learn.exploit --model CHECKPOINT --players 2 --minutes 30`.
 - `agent.py` — `NetAgent`, a trained net as one seat at a `Game` table. The viewer seats it with
   `--agent CHECKPOINT [--agent-seats N]`; any agent with `new_hand`/`observe` is told every action.
+- `highlights.py` — searches self-play for a checkpoint's most notable hands (biggest pots, bluffs
+  that worked, light calls, big folds), saves them as JSON and replays them in the viewer:
+  `python -m pokerStats.learn.highlights --model CHECKPOINT --players 6` (`--text` prints them,
+  `--replay FILE` shows saved ones). `TableView.play_hand(deck=, button=, title=)` fixes the deal.
 - `slumbot.py` — heads-up match against Slumbot's public API:
   `python -m pokerStats.learn.slumbot --model CHECKPOINT --hands 2000`.
 - `train.py` — CLI: `make train-mini`, or `python -m pokerStats.learn.train --players 2 --minutes 30`.

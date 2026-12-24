@@ -61,6 +61,10 @@ MINUTES ?= 30
 train-mini:
 	uv run python -m pokerStats.learn.train --players $(or $(PLAYERS),2) --minutes $(MINUTES) --out checkpoints/mini_$(or $(PLAYERS),2)p.pt
 
+# The trained agent's most notable hands, replayed in the table viewer
+highlights:
+	uv run python -m pokerStats.learn.highlights --model $(or $(MODEL),checkpoints/all_sizes_9.pt) --players $(or $(PLAYERS),6)
+
 # One network for every table size from 2 to 9 players
 train-all:
 	uv run python -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --minutes $(MINUTES) --tables 4096 --out checkpoints/all_sizes.pt
@@ -68,7 +72,7 @@ train-all:
 learn-test:
 	uv run pytest tests/test_learn.py -q
 
-.PHONY: engine engine-test engine-bench engine-diff watch train-mini train-all learn-test
+.PHONY: engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
 
 # ----------------------------------
 #          RL TRAINING

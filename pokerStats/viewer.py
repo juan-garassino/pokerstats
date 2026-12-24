@@ -458,15 +458,16 @@ class TableView:
             self.say(name, (action, ORANGE), (size, "grey50"))
         return kind, amount if kind == RAISE else 0
 
-    def play_hand(self, live: Live):
+    def play_hand(self, live: Live, deck: list = None, button: int = None, title: str = None):
+        """Plays one hand. `deck` and `button` fix the deal (for replays); `title` names it in the feed."""
         self.hand_no += 1
-        self.button = (self.button + 1) % self.n
+        self.button = (self.button + 1) % self.n if button is None else button
         for seat in self.seats:
             seat.note = Text()
             if seat.stack < 10 * self.bb:
                 seat.stack = self.buy_in
                 seat.rebuys += 1
-        deck = self.rng.sample(range(52), 2 * self.n + 5)
+        deck = deck or self.rng.sample(range(52), 2 * self.n + 5)
         self.holes = [[card_name(deck[2 * i]), card_name(deck[2 * i + 1])] for i in range(self.n)]
         self.game = pokerengine.Game([s.stack for s in self.seats], deck, self.button, self.sb, self.bb)
         self.winners, self.winning_cards, self.split, self.announced = set(), set(), False, 0
@@ -475,7 +476,7 @@ class TableView:
         followers = [s.agent for s in self.seats if hasattr(s.agent, "observe")]
         for agent in followers:
             agent.new_hand([s.stack for s in self.seats], deck, self.button, self.sb, self.bb)
-        self.say((f"── hand {self.hand_no} ", "grey50"), ("─" * 14, "grey30"))
+        self.say((f"── {title or f'hand {self.hand_no}'} ", "grey50"), ("─" * 14, "grey30"))
         street = 0
         self.show(live, 0.6)
 
