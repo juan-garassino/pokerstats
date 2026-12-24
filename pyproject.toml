@@ -30,7 +30,13 @@ dependencies = [
   "six>=1.14",
   "joblib",
   "memoized-property",
-  "termcolor",]
+  "termcolor",
+  "rich",
+  "pokerkit",
+  "pokerengine",]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+pokerengine = { path = "engine" }

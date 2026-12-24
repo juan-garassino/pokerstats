@@ -1,0 +1,241 @@
+"""
+Self-play PPO on the Rust engine.
+
+Thousands of tables are stepped together. Each seat's decisions in a hand form a chain that ends
+with that seat's real result for the hand, in big blinds; there is no reward shaping. A rollout
+plays a fixed number of steps with new hands dealt as old ones finish, then lets the hands still
+in progress play out, so every recorded decision has its true outcome.
+"""
+
+import copy
+import time
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+from .actions import legal_bands, to_engine
+from .envs import MAX_PLAYERS, MixedEnv, split_tables
+from .net import OBS_KEYS, VALUE_SCALE, PokerNet, pick_device, to_tensors
+
+
+@dataclass
+class Config:
+    players: object = 2          # one table size, or a list of sizes trained together in one network
+    mix: object = None           # optional {size: share of tables}; default in envs.DEFAULT_MIX
+    tables: int = 2048
+    steps: int = 32              # steps per rollout before the remaining hands are played out
+    bb: int = 100                # chips per big blind (small blind is half)
+    stack_bb: tuple = (20, 200)  # stack depths are drawn log-uniformly in this range
+    ev_samples: int = 32         # runouts averaged when a hand ends all-in early
+    width: int = 256
+    blocks: int = 2
+    lr: float = 3e-4
+    epochs: int = 2
+    minibatch: int = 8192
+    clip: float = 0.2
+    negative_clip: float = 3.0   # AlphaHoldem's third clip: cap on the ratio when the advantage is negative
+    lam: float = 0.95
+    entropy: float = 0.02        # exploration bonus at the start of training ...
+    entropy_final: float = 0.003  # ... and at the end (linear in between)
+    value_coef: float = 0.5
+    pool_fraction: float = 0.2   # share of tables where the learner faces a past version of itself
+    station_fraction: float = 0.05  # share of tables where it faces a player who always check/calls
+    pool_size: int = 8
+    snapshot_every: int = 20     # updates between snapshots added to the pool
+    seed: int = 0
+    device: str = "auto"
+
+
+@torch.no_grad()
+def choose(net: PokerNet, obs: dict, mask: np.ndarray, rows: np.ndarray, device, with_value=True) -> tuple:
+    """Sample one action per selected table. Returns (action, log-prob, value) as NumPy arrays."""
+    logp, value = net(to_tensors(obs, device, rows), torch.from_numpy(mask[rows]).to(device), with_value)
+    action = torch.multinomial(logp.exp().cpu(), 1).squeeze(1)
+    chosen = logp.cpu().gather(1, action.unsqueeze(1)).squeeze(1)
+    return action.numpy(), chosen.numpy(), (value.cpu().numpy() if with_value else None)
+
+
+class Trainer:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.device = pick_device(cfg.device)
+        torch.manual_seed(cfg.seed)
+        self.rng = np.random.default_rng(cfg.seed)
+        self.net = PokerNet(cfg.width, cfg.blocks).to(self.device)
+        self.opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
+        self.table_counts = split_tables(cfg.tables, cfg.players, cfg.mix)
+        self.env = MixedEnv(
+            self.table_counts, seed=cfg.seed, sb=cfg.bb // 2, bb=cfg.bb,
+            stack_range=(cfg.stack_bb[0] * cfg.bb, cfg.stack_bb[1] * cfg.bb), ev_samples=cfg.ev_samples)
+        self.pool: list = []
+        self.entropy = cfg.entropy
+        self.updates = 0
+        self.hands = 0
+        self.decisions = 0
+
+    # ── rollout ───────────────────────────────────────────────────────────
+    def rollout(self) -> dict:
+        cfg, env = self.cfg, self.env
+        T, n = cfg.tables, MAX_PLAYERS
+        cols = np.arange(T)
+
+        # On pool tables one random seat is the learner and the rest are a past version.
+        learner_seat = np.ones((T, n), dtype=bool)
+        # On station tables the other seats always check/call.
+        opponent = self.pool[self.rng.integers(len(self.pool))] if self.pool else None
+        draw = self.rng.random(T)
+        station = draw < cfg.station_fraction
+        pool_tables = (draw >= cfg.station_fraction) & (draw < cfg.station_fraction + cfg.pool_fraction)
+        mixed = station | pool_tables if opponent is not None else station
+        learner_seat[mixed] = False
+        random_seat = (self.rng.random(T) * env.players_of).astype(np.int64)
+        learner_seat[mixed, random_seat[mixed]] = True
+
+        env.reset()
+        env.encode()  # clears results left over from the previous rollout
+        store = {key: [] for key in OBS_KEYS}
+        masks, actions, logps, values, valids = [], [], [], [], []
+        room = cfg.steps + 400   # generous bound on how long the last hands take to play out
+        reward_arr = np.zeros((room, T), dtype=np.float32)
+        next_arr = np.full((room, T), -1, dtype=np.int64)
+        last = np.full((T, n), -1, dtype=np.int64)   # each seat's latest recorded step this hand
+        hands = 0
+        step = 0
+        while True:
+            obs = env.encode()
+            done_tables = np.nonzero(obs["finished"])[0]
+            if len(done_tables):
+                hands += len(done_tables)
+                for seat in range(n):
+                    at = last[done_tables, seat]
+                    has = at >= 0
+                    reward_arr[at[has], done_tables[has]] = obs["final_payoff"][done_tables[has], seat] / VALUE_SCALE
+                last[done_tables] = -1
+
+            active = obs["active"]
+            if (step >= cfg.steps and not active.any()) or step == room:
+                break
+            mask, lo, hi = legal_bands(obs)
+            seat = obs["seat"]
+            ours = active & learner_seat[cols, seat]
+            theirs = active & ~ours
+            action = np.ones(T, dtype=np.int64)
+            logp = np.zeros(T, dtype=np.float32)
+            value = np.zeros(T, dtype=np.float32)
+            rows = np.nonzero(ours)[0]
+            if len(rows):
+                action[rows], logp[rows], value[rows] = choose(self.net, obs, mask, rows, self.device)
+            rows_opp = np.nonzero(theirs & ~station)[0]   # station seats keep the default: call
+            if len(rows_opp):
+                action[rows_opp], _, _ = choose(opponent, obs, mask, rows_opp, self.device, with_value=False)
+
+            for key in OBS_KEYS:
+                store[key].append(obs[key])
+            masks.append(mask)
+            actions.append(action)
+            logps.append(logp)
+            values.append(value)
+            valids.append(ours)
+            previous = last[rows, seat[rows]]
+            linked = previous >= 0
+            next_arr[previous[linked], rows[linked]] = step
+            last[rows, seat[rows]] = step
+
+            kind, amount = to_engine(action, obs, lo, hi, self.rng)
+            env.step(kind, amount, auto_reset=step < cfg.steps)
+            step += 1
+
+        # Advantages along each seat's chain of decisions (no discounting within a hand).
+        value_arr = np.stack(values)
+        adv = np.zeros_like(value_arr)
+        for s in range(step - 1, -1, -1):
+            nxt = next_arr[s]
+            has = nxt >= 0
+            safe = np.where(has, nxt, 0)
+            next_value = np.where(has, value_arr[safe, cols], 0.0)
+            next_adv = np.where(has, adv[safe, cols], 0.0)
+            adv[s] = reward_arr[s] + next_value - value_arr[s] + cfg.lam * next_adv
+
+        valid = np.stack(valids)
+        batch = {key: np.stack(store[key])[valid] for key in OBS_KEYS}
+        batch.update(
+            mask=np.stack(masks)[valid], action=np.stack(actions)[valid], logp=np.stack(logps)[valid],
+            adv=adv[valid], ret=(adv + value_arr)[valid],
+        )
+        self.hands += hands
+        self.decisions += int(valid.sum())
+        return batch
+
+    # ── update ────────────────────────────────────────────────────────────
+    def update(self, batch: dict) -> dict:
+        cfg, dev = self.cfg, self.device
+        size = len(batch["action"])
+        # The rollout stays in main memory; only one minibatch at a time goes to the GPU.
+        data = to_tensors(batch, "cpu")
+        data["mask"] = torch.from_numpy(batch["mask"])
+        for key in ("action", "logp", "ret"):
+            data[key] = torch.from_numpy(batch[key])
+        adv_all = torch.from_numpy(batch["adv"])
+        data["adv"] = (adv_all - adv_all.mean()) / (adv_all.std() + 1e-8)
+
+        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "n": 0}
+        for _ in range(cfg.epochs):
+            order = torch.randperm(size)
+            for start in range(0, size, cfg.minibatch):
+                idx = order[start:start + cfg.minibatch]
+                mb = {k: v[idx].to(dev) for k, v in data.items()}
+                logp_all, value = self.net(mb, mb["mask"])
+                logp = logp_all.gather(1, mb["action"].unsqueeze(1)).squeeze(1)
+                ratio = (logp - mb["logp"]).exp()
+                a = mb["adv"]
+                surrogate = torch.min(ratio * a, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * a)
+                surrogate = torch.where(a < 0, torch.max(surrogate, cfg.negative_clip * a), surrogate)
+                probs = logp_all.exp()
+                entropy = -(probs * logp_all.clamp(min=-30)).sum(dim=1).mean()
+                value_loss = torch.nn.functional.smooth_l1_loss(value, mb["ret"])
+                loss = -surrogate.mean() + cfg.value_coef * value_loss - self.entropy * entropy
+
+                self.opt.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.net.parameters(), 1.0)
+                self.opt.step()
+                stats["policy"] += -surrogate.mean().item()
+                stats["value"] += value_loss.item()
+                stats["entropy"] += entropy.item()
+                stats["n"] += 1
+
+        self.updates += 1
+        if self.updates % cfg.snapshot_every == 0:
+            frozen = copy.deepcopy(self.net).eval()
+            for p in frozen.parameters():
+                p.requires_grad_(False)
+            self.pool.append(frozen)
+            self.pool = self.pool[-cfg.pool_size:]
+        n = max(stats.pop("n"), 1)
+        return {k: v / n for k, v in stats.items()}
+
+    def train(self, updates: int = 0, minutes: float = 0.0, log_every: int = 10, on_log=None):
+        """Train for a number of updates and/or a time budget, whichever is given (both: first hit)."""
+        start = time.time()
+        hands_at_log, time_at_log = self.hands, start
+        while True:
+            progress = max(self.updates / updates if updates else 0.0,
+                           (time.time() - start) / (minutes * 60) if minutes else 0.0)
+            self.entropy = self.cfg.entropy + (self.cfg.entropy_final - self.cfg.entropy) * min(progress, 1.0)
+            self.net.eval()
+            batch = self.rollout()
+            self.net.train()
+            stats = self.update(batch)
+            elapsed = time.time() - start
+            finished = (updates and self.updates >= updates) or (minutes and elapsed >= minutes * 60)
+            if self.updates % log_every == 0 or finished:
+                rate = (self.hands - hands_at_log) / max(time.time() - time_at_log, 1e-9)
+                hands_at_log, time_at_log = self.hands, time.time()
+                print(f"update {self.updates:5d} | {self.hands / 1e6:7.2f}M hands | {rate:7.0f} hands/s | "
+                      f"entropy {stats['entropy']:.3f} | value loss {stats['value']:.4f} | "
+                      f"{elapsed / 60:5.1f} min", flush=True)
+                if on_log:
+                    on_log(self)
+            if finished:
+                return

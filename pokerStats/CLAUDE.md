@@ -11,6 +11,13 @@ rank in `"23456789TJQKA"` and suit in `"cdhs"` (lowercase, `treys`-compatible).
 - **`rl/`** — Gym environment (`PokerEnv`), PPO agent (`AlphaPokerNet`), self-play trainer, opponent encoder, MCTS, live bridge.
 - **`vision/`** — screen reading (YOLO card detection + OCR) for live play.
 - **`equity/`** — Monte Carlo poker equity engine (see below).
+- **`sizing.py`** — bet sizes as pot fractions / raise multiples, translated to legal raise-to amounts.
+- **`bots.py`** — baseline bots (`HeuristicBot`, styles tight/loose/station/nit/maniac) acting on a `View`.
+- **`viewer.py`** — Rich terminal table: `python -m pokerStats.viewer --players 6`.
+- **`learn/`** — self-play learner on the Rust engine (action bands, `PokerNet`, PPO `Trainer`, evaluation, `NetAgent`): `python -m pokerStats.learn.train --players 2 --minutes 30`. Replaces `rl/` and `cfr/` for new work.
+
+Game rules come from the Rust engine in `../engine` (Python module `pokerengine`), not from
+`rl/poker_env.py`. Importing `pokerStats` no longer imports `rl` (and torch) until an RL name is used.
 
 ## `equity/` — Monte Carlo equity engine
 

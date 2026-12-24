@@ -61,6 +61,51 @@ CFR (CPU)                          PPO + Distillation (GPU)
 pip install -r requirements.txt
 ```
 
+### Rust engine (rules-exact simulator)
+
+The game rules live in `engine/`, a Rust crate with Python bindings (`pokerengine`). It needs a
+Rust toolchain (`rustup`); `uv sync` builds and installs it with the rest of the dependencies.
+
+```bash
+uv sync                # installs everything, builds the engine
+make engine            # rebuild after editing engine/src
+make engine-test       # rule scenarios + property tests (cargo) and binding tests (pytest)
+make engine-bench      # hands per second on one core
+make engine-diff HANDS=2000000 WORKERS=10   # compare against PokerKit hand by hand
+make watch PLAYERS=6   # watch baseline bots play in the terminal
+```
+
+### Self-play training (new learner)
+
+`pokerStats/learn` trains a policy by self-play on the Rust engine: any raise size (12 raise
+bands with the exact amount drawn inside the band), exact betting history as input, and the real
+hand result in big blinds as the only reward.
+
+```bash
+make train-mini PLAYERS=2 MINUTES=30    # short run on this machine, prints a report at the end
+make learn-test                         # learner tests
+uv run python -m pokerStats.learn.train --players 6 --minutes 600 --tables 8192 --device cuda
+make train-all MINUTES=480              # one network for every table size, 2 to 6 players
+```
+
+Watch a trained agent play as Hero against the baseline bots:
+
+```bash
+uv run python -m pokerStats.viewer --players 2 --agent checkpoints/mini_2p.pt --styles tight
+```
+
+Benchmark a heads-up checkpoint against Slumbot (public reference bot, needs internet):
+
+```bash
+uv run python -m pokerStats.learn.slumbot --model checkpoints/mini_2p.pt --hands 2000
+```
+
+The report shows the win rate in BB/100 against always-call, random and the baseline bots, and
+what the agent does facing an all-in with a few test hands.
+
+The trainers under `pokerStats/rl` and `pokerStats/cfr` still run on the old Python environment
+(`pokerStats/rl/poker_env.py`), which has known rule errors; they are being replaced.
+
 ### Run tests
 
 ```bash
