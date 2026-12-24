@@ -132,3 +132,13 @@ def test_one_network_trains_on_several_table_sizes_at_once():
     # filled in the value input is players - 1.
     opponents = (batch["opp_hole"][:, :, 0] >= 0).sum(axis=1)
     assert {1, 2, 5} <= set(opponents.tolist())
+
+
+def test_exploiter_trains_only_against_the_frozen_target():
+    from pokerStats.learn.exploit import exploit
+    target = PokerNet(width=64, blocks=1)
+    before = [p.detach().clone() for p in target.parameters()]
+    trainer, (rate, error, hands) = exploit(target, players=2, updates=3, tables=64, device="cpu", log_every=100)
+    assert all(torch.equal(a, b) for a, b in zip(before, target.parameters())) and not trainer.pool
+    batch = trainer.rollout()
+    assert 0 < len(batch["action"]) and np.isfinite(rate) and hands > 0

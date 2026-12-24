@@ -69,6 +69,7 @@ class Trainer:
             self.table_counts, seed=cfg.seed, sb=cfg.bb // 2, bb=cfg.bb,
             stack_range=(cfg.stack_bb[0] * cfg.bb, cfg.stack_bb[1] * cfg.bb), ev_samples=cfg.ev_samples)
         self.pool: list = []
+        self.target = None           # a frozen network to exploit: every table is one learner seat against it
         self.entropy = cfg.entropy
         self.updates = 0
         self.hands = 0
@@ -84,10 +85,15 @@ class Trainer:
         learner_seat = np.ones((T, n), dtype=bool)
         # On station tables the other seats always check/call.
         opponent = self.pool[self.rng.integers(len(self.pool))] if self.pool else None
+        if self.target is not None:
+            opponent = self.target
         draw = self.rng.random(T)
         station = draw < cfg.station_fraction
         pool_tables = (draw >= cfg.station_fraction) & (draw < cfg.station_fraction + cfg.pool_fraction)
         mixed = station | pool_tables if opponent is not None else station
+        if self.target is not None:
+            mixed = np.ones(T, dtype=bool)
+            station = np.zeros(T, dtype=bool)
         learner_seat[mixed] = False
         random_seat = (self.rng.random(T) * env.players_of).astype(np.int64)
         learner_seat[mixed, random_seat[mixed]] = True
@@ -206,7 +212,7 @@ class Trainer:
                 stats["n"] += 1
 
         self.updates += 1
-        if self.updates % cfg.snapshot_every == 0:
+        if self.target is None and self.updates % cfg.snapshot_every == 0:
             frozen = copy.deepcopy(self.net).eval()
             for p in frozen.parameters():
                 p.requires_grad_(False)

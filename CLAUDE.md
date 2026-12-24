@@ -73,6 +73,8 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   network trains on every size. `Config.players` is an int or a list; `DEFAULT_MIX` sets the shares.
 - `evaluate.py` — `versus_simple` (always-call, random, another net), `versus_bots`, `probe`, `report`.
   CLI: `python -m pokerStats.learn.evaluate --model A [--against B] --players 2 6`.
+- `exploit.py` — trains a fresh network against a frozen checkpoint to measure how exploitable it is:
+  `python -m pokerStats.learn.exploit --model CHECKPOINT --players 2 --minutes 30`.
 - `agent.py` — `NetAgent`, a trained net as one seat at a `Game` table. The viewer seats it with
   `--agent CHECKPOINT [--agent-seats N]`; any agent with `new_hand`/`observe` is told every action.
 - `slumbot.py` — heads-up match against Slumbot's public API:
