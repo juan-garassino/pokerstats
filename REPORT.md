@@ -83,15 +83,33 @@ bonus, always-call opponents in the mix, and 80 times more hands.
 - Why one network: card, board and bet-sizing knowledge is shared; most six-handed pots are
   heads-up after the flop; and a six-seat table is often short-handed, which separate networks
   would not cover.
-- The first all-sizes run starts from the heads-up agent's weights and is queued after the
-  six-player run. It is accepted only if it holds its own against the specialists at their own
-  table size.
+- The all-sizes run starts from the heads-up agent's weights.
+
+### 8. All-sizes network, first results (24 Dec, about 13M hands of mixed-table self-play)
+Training is pure self-play: 70% of tables are the current network in every seat, 30% are the
+current network against an earlier version of itself. Bots and always-call players are used only
+to measure.
+
+Current network against the heads-up specialist `hu_147M.pt` (51,200 hands per match, BB/100):
+
+| Table | Current among specialists | Specialist among current |
+|---|---|---|
+| Heads-up | +7.5 ± 5.4 | +1.2 ± 5.4 |
+| 3 players | +28.5 ± 5.7 | −19.1 ± 6.0 |
+| 6 players | +56.5 ± 5.5 | −82.3 ± 7.4 |
+
+It also beats its own version from 80 minutes earlier at every size (+11 to +24 BB/100).
+
+Six-handed, first to enter the pot, it raises 19% from UTG, 23% HJ, 25% CO and 55% on the button:
+it has learned position without being told.
+
+Hourly readings are appended to `checkpoints/progress.log` while a run is tracked.
 
 ## To do, in order
 
-1. **All-sizes agent.** Run queued (`checkpoints/all_sizes.pt`). Then compare it against the
-   heads-up specialist (`hu_147M.pt`) and the six-player specialist (`six_first.pt`, 3-hour run in
-   progress) at their own table sizes, and against the baseline bots at every size.
+1. **All-sizes agent.** A 20-hour pure self-play run is in progress (`checkpoints/all_sizes.pt`).
+   Re-measure against Slumbot when it ends; the six-player-only run was stopped at 2.2M hands
+   (`six_2M.pt`) in favour of this one.
 2. **Long heads-up run on a rented GPU.** The Mac run saw 147M hands; published agents of this kind
    train on billions. Same script: `python -m pokerStats.learn.train --players 2 --minutes N
    --tables 16384 --device cuda`. Likely also a larger network. Not started.
