@@ -40,7 +40,7 @@ class Config:
     entropy_final: float = 0.003  # ... and at the end (linear in between)
     value_coef: float = 0.5
     pool_fraction: float = 0.2   # share of tables where the learner faces a past version of itself
-    station_fraction: float = 0.05  # share of tables where it faces a player who always check/calls
+    station_fraction: float = 0.0   # optional share of tables against a player who always check/calls
     pool_size: int = 8
     snapshot_every: int = 20     # updates between snapshots added to the pool
     seed: int = 0

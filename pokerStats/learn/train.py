@@ -28,6 +28,10 @@ def main():
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--entropy", type=float, default=0.02, help="exploration bonus at the start")
     parser.add_argument("--entropy-final", type=float, default=0.003, help="exploration bonus at the end")
+    parser.add_argument("--pool", type=float, default=0.2,
+                        help="share of tables played against a past version of itself (the rest: current vs current)")
+    parser.add_argument("--station", type=float, default=0.0,
+                        help="share of tables against an always-call player (0 = pure self-play)")
     parser.add_argument("--resume", default=None, metavar="CHECKPOINT", help="continue from saved weights")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
@@ -42,7 +46,7 @@ def main():
         parser.error("--mix needs one number per table size")
     mix = dict(zip(players, opts.mix)) if opts.mix else None
     cfg = Config(players=players[0] if len(players) == 1 else players, mix=mix, tables=opts.tables, steps=opts.steps, width=opts.width,
-                 blocks=opts.blocks, lr=opts.lr, entropy=opts.entropy, entropy_final=opts.entropy_final, device=opts.device, seed=opts.seed)
+                 blocks=opts.blocks, lr=opts.lr, entropy=opts.entropy, entropy_final=opts.entropy_final, pool_fraction=opts.pool, station_fraction=opts.station, device=opts.device, seed=opts.seed)
     if opts.resume:
         saved, extra = load(opts.resume)
         cfg.width, cfg.blocks = saved.config["width"], saved.config["blocks"]
