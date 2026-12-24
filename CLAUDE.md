@@ -81,6 +81,9 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   `--players 2 3 4 5 6` (`make train-all`) trains one network for all table sizes; `--resume` continues
   from saved weights.
 
+`scripts/gpu_train.sh MINUTES [CHECKPOINT]` sets up a fresh Linux GPU machine and trains all table
+sizes with a larger network. Checkpoints are gitignored; copy them by hand.
+
 Tests: `tests/test_learn.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
 `pokerStats/rl/poker_env.py`, whose betting rules are wrong; do not build new work on it.
 
