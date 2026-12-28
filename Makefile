@@ -72,7 +72,11 @@ train-all:
 learn-test:
 	uv run pytest tests/test_learn.py -q
 
-.PHONY: engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
+# The agent thinking on the turn and river against the same network without search
+search-match:
+	uv run python -m pokerStats.learn.search --model $(or $(MODEL),checkpoints/all_sizes_9.pt) --decks $(or $(DECKS),1000)
+
+.PHONY: search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
 
 # ----------------------------------
 #          RL TRAINING

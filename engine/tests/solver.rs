@@ -1,0 +1,161 @@
+//! Solver checks: a river spot with a known exact answer, brute-force payoffs, and convergence.
+
+use pokerengine::eval::evaluate;
+use pokerengine::game::{Action, State};
+use pokerengine::parse_card;
+use pokerengine::sim::{deal, Rng};
+use pokerengine::solve::{combo_index, Menu, Solver, COMBOS};
+
+fn cards(s: &str) -> Vec<u8> {
+    s.split_whitespace().map(|c| parse_card(c).unwrap()).collect()
+}
+
+/// Heads-up hand checked down to `street`, 50 chips in from each side, `behind` left.
+/// Seat 0 has the button, so seat 1 acts first.
+fn spot(board: &str, street: usize, behind: i64) -> State {
+    let board = cards(board);
+    let mut deck: Vec<u8> = (0..52).filter(|c| !board.contains(c)).take(4).collect();
+    deck.extend(&board);
+    for c in (0..52).rev() {
+        if deck.len() < 9 && !deck.contains(&c) {
+            deck.push(c);
+        }
+    }
+    let mut s = State::new(2, 1, 2, 0, &[50 + behind; 2], &deck).unwrap();
+    s.apply(Action::RaiseTo(50)).unwrap();
+    s.apply(Action::CheckCall).unwrap();
+    while s.street < street {
+        s.apply(Action::CheckCall).unwrap();
+    }
+    s
+}
+
+fn range(hands: &[&str]) -> Vec<f32> {
+    let mut r = vec![0.0; COMBOS];
+    for h in hands {
+        let c = cards(h);
+        r[combo_index(c[0], c[1])] = 1.0;
+    }
+    r
+}
+
+fn menu(sizes: &[f64]) -> Menu {
+    Menu {
+        bets: sizes.to_vec(),
+        raises: sizes.to_vec(),
+        later_bets: vec![0.75],
+        later_raises: vec![],
+        max_raises: 2,
+        max_all_in: 3.0,
+    }
+}
+
+/// The nuts or nothing against a hand that only beats a bluff, with one pot-sized all-in bet.
+/// Exact answer: always bet the nuts, bluff half the time, get called half the time.
+#[test]
+fn river_bluffing_matches_the_exact_solution() {
+    let s = spot("Ah Kd 8c 5s 2h", 3, 100);
+    let nuts = ["As Ac", "4c 3c"]; // set of aces loses to the wheel, both beat kings
+    let air = ["7d 6d", "7h 6h"];
+    let bettor = range(&[nuts[0], nuts[1], air[0], air[1]]);
+    let catcher = range(&["Qc Kc", "Ks Qs"]);
+    let mut solver = Solver::new(&s, [&catcher, &bettor], &menu(&[]), &[]).unwrap();
+    solver.run(3000);
+
+    let index = |h: &str| combo_index(cards(h)[0], cards(h)[1]);
+    let (seat, actions, p) = solver.strategy(&[]).unwrap();
+    assert_eq!((seat, &actions[..]), (1, &[Action::CheckCall, Action::RaiseTo(100)][..]));
+    let bet = |h: &str| p[COMBOS + index(h)];
+    assert!(bet(nuts[0]) > 0.98 && bet(nuts[1]) > 0.98, "{} {}", bet(nuts[0]), bet(nuts[1]));
+    let bluffs = (bet(air[0]) + bet(air[1])) / 2.0;
+    assert!((bluffs - 0.5).abs() < 0.02, "bluffs {bluffs}");
+
+    let (seat, actions, p) = solver.strategy(&[Action::RaiseTo(100)]).unwrap();
+    assert_eq!((seat, &actions[..]), (0, &[Action::Fold, Action::CheckCall][..]));
+    let call = (p[COMBOS + index("Qc Kc")] + p[COMBOS + index("Ks Qs")]) / 2.0;
+    assert!((call - 0.5).abs() < 0.02, "calls {call}");
+    // Bettor wins the 100 pot 3/4 of the time and the catcher 1/4: +25 against -25 from 50 each.
+    assert!((solver.value() + 25.0).abs() < 0.5, "value {}", solver.value());
+    assert!(solver.exploitability() < 0.5, "exploitability {}", solver.exploitability());
+}
+
+/// With no chips left to bet, the value must equal plain card odds counted by brute force.
+#[test]
+fn checked_down_value_matches_brute_force() {
+    let mut rng = Rng::new(3);
+    for board_len in [4usize, 5] {
+        let s = spot("Th 9d 4c 4s 2h", board_len - 2, 1);
+        let board = &s.board[..board_len];
+        let mut ranges = [vec![0f32; COMBOS], vec![0f32; COMBOS]];
+        for r in ranges.iter_mut() {
+            for _ in 0..40 {
+                let d = deal(&mut rng, 2);
+                r[combo_index(d[0], d[1])] = 0.1 + rng.below(100) as f32;
+            }
+        }
+        let mut solver = Solver::new(&s, [&ranges[0], &ranges[1]], &menu(&[]), &[]).unwrap();
+        solver.run(200);
+
+        let (mut won, mut weight) = (0f64, 0f64);
+        for a in 1..52u8 {
+            for b in 0..a {
+                for c in 1..52u8 {
+                    for d in 0..c {
+                        let w = (ranges[0][combo_index(a, b)] * ranges[1][combo_index(c, d)]) as f64;
+                        let mut used = vec![a, b, c, d];
+                        used.extend(board);
+                        used.sort_unstable();
+                        used.dedup();
+                        if w == 0.0 || used.len() != 4 + board_len {
+                            continue;
+                        }
+                        let rivers: Vec<u8> = if board_len == 5 {
+                            vec![board[4]]
+                        } else {
+                            (0..52).filter(|r| !used.contains(r)).collect()
+                        };
+                        let mut sum = 0i64;
+                        for &r in &rivers {
+                            let score = |x, y| evaluate(&[x, y, board[0], board[1], board[2], board[3], r]);
+                            sum += (score(a, b) as i64 - score(c, d) as i64).signum();
+                        }
+                        won += w * 50.0 * sum as f64 / rivers.len() as f64;
+                        weight += w;
+                    }
+                }
+            }
+        }
+        // One chip behind can move the value by at most one chip.
+        assert!((solver.value() - won / weight).abs() <= 1.0, "{} vs {}", solver.value(), won / weight);
+    }
+}
+
+#[test]
+fn full_ranges_converge_on_river_and_turn() {
+    let all = vec![1f32; COMBOS];
+    for (street, rounds) in [(3, 200), (2, 100)] {
+        let s = spot("Qs 9h 6d 3c Jh", street, 200);
+        let mut solver = Solver::new(&s, [&all, &all], &menu(&[0.5, 1.0]), &[]).unwrap();
+        solver.run(10);
+        let early = solver.exploitability();
+        solver.run(rounds - 10);
+        let late = solver.exploitability();
+        assert!(late < early && late > -0.01, "street {street}: {early} then {late}");
+        assert!(late < 1.0, "street {street}: still loses {late} chips of a 100 pot");
+    }
+}
+
+#[test]
+fn odd_sizes_already_played_are_in_the_tree() {
+    let all = vec![1f32; COMBOS];
+    let s = spot("Qs 9h 6d 3c Jh", 3, 200);
+    let path = [Action::RaiseTo(37), Action::RaiseTo(111)];
+    let mut solver = Solver::new(&s, [&all, &all], &menu(&[0.5]), &path).unwrap();
+    solver.run(5);
+    let (seat, actions, p) = solver.strategy(&path).unwrap();
+    assert_eq!(seat, 1);
+    let aces = combo_index(parse_card("Ac").unwrap(), parse_card("Ad").unwrap());
+    let total: f32 = (0..actions.len()).map(|a| p[a * COMBOS + aces]).sum();
+    assert!((total - 1.0).abs() < 1e-4);
+    assert!(solver.strategy(&[Action::RaiseTo(38)]).is_none());
+}

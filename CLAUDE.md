@@ -55,6 +55,9 @@ The source of truth for game rules. Exact No-Limit Hold'em for 2-9 players, inte
   `observe`; `random_playouts` for benchmarking.
 - Actions: `0` fold, `1` check/call, `2` raise-to `amount` (total street commitment). Any amount
   between `min_raise_to` and `max_raise_to` is legal; sizing menus live in `pokerStats/sizing.py`.
+- `engine/src/solve.rs` — `Solver`: heads-up turn/river solver for whole ranges (discounted regret
+  minimisation). From Python: `Solver(game, ranges, path)`, `.run(n)`, `.strategy(path)`,
+  `.exploitability()`. Checked in `engine/tests/solver.rs`, including a spot with an exact answer.
 - `engine/tests/rules.rs` — one test per rule. `tests/engine_diff.py` replays random hands
   against PokerKit. Run both after any change to `game.rs`.
 - After editing `engine/src`, run `make engine` to rebuild it into the environment.
@@ -83,6 +86,9 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   that worked, light calls, big folds), saves them as JSON and replays them in the viewer:
   `python -m pokerStats.learn.highlights --model CHECKPOINT --players 6` (`--text` prints them,
   `--replay FILE` shows saved ones). `TableView.play_hand(deck=, button=, title=)` fixes the deal.
+- `search.py` — `SearchAgent`: the network plays preflop and flop while both sides' ranges are tracked;
+  the turn and river are solved. Heads-up only. The CLI plays it against the same network without search:
+  `python -m pokerStats.learn.search --model CHECKPOINT --decks 2000 [--first-street 3]`.
 - `slumbot.py` — heads-up match against Slumbot's public API:
   `python -m pokerStats.learn.slumbot --model CHECKPOINT --hands 2000`.
 - `train.py` — CLI: `make train-mini`, or `python -m pokerStats.learn.train --players 2 --minutes 30`.
@@ -90,9 +96,9 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   from saved weights.
 
 `scripts/gpu_train.sh MINUTES [CHECKPOINT]` sets up a fresh Linux GPU machine and trains all table
-sizes with a larger network. Checkpoints are gitignored; copy them by hand.
+sizes with a larger network. Networks never go in git: checkpoints are gitignored; copy them by hand.
 
-Tests: `tests/test_learn.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
+Tests: `tests/test_learn.py`, `tests/test_search.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
 `pokerStats/rl/poker_env.py`, whose betting rules are wrong; do not build new work on it.
 
 ### Reference folder policy

@@ -2,13 +2,14 @@
 name = "pokerengine"
 version = "0.1.0"
 edition = "2021"
-description = "Rules-exact No-Limit Hold'em engine (2-6 players) with batched Python bindings"
+description = "Rules-exact No-Limit Hold'em engine (2-9 players) with batched Python bindings"
 
 [lib]
 name = "pokerengine"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+rayon = "1.10"
 pyo3 = { version = "0.23", optional = true, features = ["abi3-py310"] }
 numpy = { version = "0.23", optional = true }
 

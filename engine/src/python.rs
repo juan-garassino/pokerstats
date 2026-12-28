@@ -8,6 +8,7 @@ use pyo3::types::PyDict;
 
 use crate::game::{Action, Illegal, State, MAX_PLAYERS};
 use crate::sim::{deal, Rng};
+use crate::solve::{Menu, Solver as Core, COMBOS};
 
 fn illegal(e: Illegal) -> PyErr {
     PyValueError::new_err(format!("illegal action: {e:?}"))
@@ -36,6 +37,10 @@ impl Game {
         State::new(stacks.len(), sb, bb, button, &stacks, &cards)
             .map(|s| Game { s })
             .map_err(PyValueError::new_err)
+    }
+
+    fn copy(&self) -> Game {
+        Game { s: self.s.clone() }
     }
 
     fn fold(&mut self) -> PyResult<()> {
@@ -121,6 +126,82 @@ impl Game {
     #[getter]
     fn max_raise_to(&self) -> i64 {
         self.s.legal().max_raise_to
+    }
+}
+
+fn to_path(path: &[(i64, i64)]) -> PyResult<Vec<Action>> {
+    path.iter()
+        .map(|&(kind, amount)| match kind {
+            0 => Ok(Action::Fold),
+            1 => Ok(Action::CheckCall),
+            2 => Ok(Action::RaiseTo(amount)),
+            k => Err(PyValueError::new_err(format!("unknown action kind {k}"))),
+        })
+        .collect()
+}
+
+/// Balanced play for the rest of a heads-up hand from the turn or river, for whole ranges.
+/// `ranges` is float32 (2, 1326), one row per seat, hand (lo, hi) at hi * (hi - 1) / 2 + lo.
+/// `path` is the (kind, amount) actions already taken since `game`, as in `BatchEnv.step`.
+#[pyclass]
+struct Solver {
+    core: Core,
+}
+
+#[pymethods]
+impl Solver {
+    #[new]
+    #[pyo3(signature = (game, ranges, path=Vec::new(), bets=vec![0.33, 0.75, 1.5], raises=vec![0.75],
+                        later_bets=vec![0.75], later_raises=Vec::new(), max_raises=2, max_all_in=3.0))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        game: PyRef<'_, Game>,
+        ranges: PyReadonlyArray2<f32>,
+        path: Vec<(i64, i64)>,
+        bets: Vec<f64>,
+        raises: Vec<f64>,
+        later_bets: Vec<f64>,
+        later_raises: Vec<f64>,
+        max_raises: usize,
+        max_all_in: f64,
+    ) -> PyResult<Self> {
+        let r = ranges.as_array();
+        if r.dim() != (2, COMBOS) {
+            return Err(PyValueError::new_err("ranges must have shape (2, 1326)"));
+        }
+        let (a, b) = (r.row(0).to_vec(), r.row(1).to_vec());
+        let menu = Menu { bets, raises, later_bets, later_raises, max_raises, max_all_in };
+        Core::new(&game.s, [&a, &b], &menu, &to_path(&path)?).map(|core| Solver { core }).map_err(PyValueError::new_err)
+    }
+
+    fn run(&mut self, py: Python<'_>, iterations: u32) {
+        py.allow_threads(|| self.core.run(iterations));
+    }
+
+    fn exploitability(&self, py: Python<'_>) -> f64 {
+        py.allow_threads(|| self.core.exploitability())
+    }
+
+    /// (seat to act, [(kind, amount), ...], float32 probabilities (actions, 1326)) after `path`,
+    /// or None if the path is not in the tree.
+    #[allow(clippy::type_complexity)]
+    fn strategy<'py>(
+        &self,
+        py: Python<'py>,
+        path: Vec<(i64, i64)>,
+    ) -> PyResult<Option<(usize, Vec<(i64, i64)>, Bound<'py, numpy::PyArray2<f32>>)>> {
+        Ok(self.core.strategy(&to_path(&path)?).map(|(seat, actions, probs)| {
+            let names: Vec<(i64, i64)> = actions
+                .iter()
+                .map(|a| match a {
+                    Action::Fold => (0, 0),
+                    Action::CheckCall => (1, 0),
+                    Action::RaiseTo(to) => (2, *to),
+                })
+                .collect();
+            let shape = (names.len(), COMBOS);
+            (seat, names, Array2::from_shape_vec(shape, probs).expect("shape").into_pyarray(py))
+        }))
     }
 }
 
@@ -669,6 +750,7 @@ fn random_playouts(py: Python<'_>, hands: u64, players: usize, stack: i64, sb: i
 fn pokerengine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Game>()?;
     m.add_class::<BatchEnv>()?;
+    m.add_class::<Solver>()?;
     m.add_function(wrap_pyfunction!(random_playouts, m)?)?;
     m.add("MAX_PLAYERS", MAX_PLAYERS)?;
     Ok(())
