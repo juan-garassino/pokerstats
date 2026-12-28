@@ -102,6 +102,8 @@ sizes with a larger network. Networks never go in git: checkpoints are gitignore
 Tests: `tests/test_learn.py`, `tests/test_search.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
 `pokerStats/rl/poker_env.py`, whose betting rules are wrong; do not build new work on it.
 
+The current plan, status and how to resume on another computer are in `docs/PLAN.md`; keep it up to date.
+
 ### Reference folder policy
 `reference/` is the target architecture — read-only source of truth. When modifying code in `pokerStats/`, use reference files for data types, interfaces, and patterns. Do not copy them directly — adapt their logic to the existing `pokerStats/` structure. Example: `"refactor pokerStats/detector.py to use the GameState interface from reference/pokerstars_detector.py"`
 
