@@ -6,7 +6,8 @@
 - River search against the same network without it: **+15.3 ± 4.1 BB/100** over 40,000 hands.
 - Turn solve: about 1.7 s at 80 rounds on 8 quiet cores, 0.6% of the pot left to gain.
 - Tried and dropped: visiting only some river cards each round. It was no more accurate for the same time.
-- Not finished: turn and river search against no search (12,000 hands), and Slumbot with search (4,000 hands).
+- Turn and river search against no search: +22.0 ± 7.7 BB/100 over 12,000 hands (5.4 s per solve on a crowded machine, slowest 38 s).
+- Not finished: Slumbot with search (4,000 hands).
 - Next: read those two results, build flop search, update `REPORT.md` and `README.md`, then stop and review before step 2.
 
 ## Picking it up on another computer
