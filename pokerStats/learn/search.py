@@ -1,0 +1,225 @@
+"""
+A trained network that thinks before it acts on the turn and river (heads-up).
+
+    python -m pokerStats.learn.search --model checkpoints/all_sizes_9.pt --decks 2000
+
+Before the flop and on the flop the network plays. All along, the agent keeps the hands each side
+can hold: every action seen makes the hands that would take it more likely. On the turn and river it
+solves the rest of the hand for both ranges at once (`pokerengine.Solver`) and plays the balanced mix.
+It never looks at the opponent's cards.
+
+The command plays the agent with search against the same network without it. Every deck is played
+twice with the seats swapped, so luck of the cards cancels.
+"""
+
+import argparse
+import multiprocessing as mp
+import os
+import time
+
+import numpy as np
+import torch
+
+import pokerengine
+from pokerStats.bots import CALL, FOLD, RAISE
+from .actions import ALL_IN, CALL as A_CALL, FOLD as A_FOLD, MIN_RAISE, legal_bands
+from .agent import KINDS, NetAgent
+from .net import OBS_KEYS, load, to_tensors
+
+COMBOS = np.array([(lo, hi) for hi in range(52) for lo in range(hi)], dtype=np.int64)   # solver order
+NAMES = [FOLD, CALL, RAISE]
+
+
+def combo(cards) -> int:
+    lo, hi = sorted(cards)
+    return hi * (hi - 1) // 2 + lo
+
+
+@torch.no_grad()
+def range_policy(net, obs: dict, mask: np.ndarray, device="cpu") -> np.ndarray:
+    """The network's action probabilities (1326, 14) for every hand the player to act could hold."""
+    batch = {key: np.repeat(obs[key][:1], len(COMBOS), axis=0) for key in OBS_KEYS if key != "opp_hole"}
+    batch["hole"] = COMBOS
+    batch["opp_hole"] = np.full((len(COMBOS), *obs["opp_hole"].shape[1:]), -1, dtype=np.int64)
+    logp, _ = net(to_tensors(batch, device), torch.from_numpy(mask[:1]).to(device), with_value=False)
+    return logp.exp().cpu().numpy()
+
+
+def band_of(kind: int, amount: int, obs: dict, hi: np.ndarray) -> int:
+    """The network action that an engine action belongs to."""
+    if kind < 2:
+        return (A_FOLD, A_CALL)[kind]
+    if amount >= obs["max_raise_to"][0]:
+        return ALL_IN
+    if amount <= obs["min_raise_to"][0]:
+        return MIN_RAISE
+    return 3 + int(np.searchsorted(hi[0], amount))
+
+
+class SearchAgent(NetAgent):
+    """`NetAgent` for heads-up tables with a solver on the turn and river.
+
+    `doubt` is the share of play assumed to be random when reading actions, so that one surprising
+    action never rules a hand out completely.
+    """
+
+    def __init__(self, net, seat: int, device="cpu", seed=None, first_street=2, iterations=150, doubt=0.03):
+        super().__init__(net, seat, device, seed)
+        self.first_street, self.iterations, self.doubt = first_street, iterations, doubt
+        self.searches, self.seconds, self.slowest, self.fallbacks = 0, 0.0, 0.0, 0
+
+    def new_hand(self, stacks, deck, button, sb, bb):
+        if len(stacks) != 2:
+            raise ValueError("search is heads-up only for now")
+        super().new_hand(stacks, deck, button, sb, bb)
+        self.hole = deck[2 * self.seat:2 * self.seat + 2]
+        self.game = pokerengine.Game(stacks, deck, button, sb, bb)
+        self.ranges = np.ones((2, len(COMBOS)), dtype=np.float32)
+        self.solver = None
+        self._start_street()
+
+    def _start_street(self):
+        self.root, self.path = self.game.copy(), []
+        for card in self.game.board:
+            self.ranges[:, (COMBOS == card).any(axis=1)] = 0.0
+
+    def _read(self, seat: int, likelihood: np.ndarray, choices: int):
+        """Bayes: scale a seat's range by how likely each hand was to take the action seen."""
+        updated = self.ranges[seat] * ((1 - self.doubt) * likelihood + self.doubt / choices)
+        self.ranges[seat] = updated / max(updated.sum(), 1e-30)
+
+    def observe(self, kind: str, amount: int):
+        code = KINDS[kind]
+        action = (code, amount if code == 2 else 0)
+        if self.game.street < self.first_street:
+            obs = self.env.encode()
+            mask, _, hi = legal_bands(obs)
+            band = band_of(*action, obs, hi)
+            self._read(self.game.to_act, range_policy(self.net, obs, mask, self.device)[:, band], int(mask[0].sum()))
+        super().observe(kind, amount)
+        street = self.game.street
+        if code == 0:
+            self.game.fold()
+        elif code == 1:
+            self.game.check_call()
+        else:
+            self.game.raise_to(amount)
+        self.path.append(action)
+        if self.game.done or self.game.street == street:
+            return
+        if street >= self.first_street:
+            self._read_street()
+        self.solver = None
+        self._start_street()
+
+    def _read_street(self):
+        """Update both ranges for a finished street from its solved strategy."""
+        for k, action in enumerate(self.path):
+            found = self.solver.strategy(self.path[:k]) if self.solver else None
+            if found is None or action not in found[1]:
+                self.fallbacks += 1
+                return
+            seat, actions, probs = found
+            self._read(seat, probs[actions.index(action)], len(actions))
+
+    def solve(self):
+        """The balanced mix at the current decision: (actions, probabilities (actions, 1326))."""
+        found = self.solver.strategy(self.path) if self.solver else None
+        if found is None:
+            start = time.perf_counter()
+            self.solver = pokerengine.Solver(self.root, self.ranges, path=self.path)
+            self.solver.run(self.iterations)
+            found = self.solver.strategy(self.path)
+            took = time.perf_counter() - start
+            self.searches, self.seconds, self.slowest = self.searches + 1, self.seconds + took, max(self.slowest, took)
+        return found[1], found[2]
+
+    def act(self, view=None) -> tuple:
+        if self.game.street < self.first_street:
+            return super().act(view)
+        assert self.game.to_act == self.seat, "agent asked to act out of turn"
+        actions, probs = self.solve()
+        p = probs[:, combo(self.hole)].astype(np.float64)
+        kind, amount = actions[self.rng.choice(len(actions), p=p / p.sum())]
+        return NAMES[kind], amount
+
+
+def play(agents: list, deck: list, button: int, stack: int, bb: int) -> float:
+    """One heads-up hand; returns seat 0's result in BB (all-ins averaged over runouts)."""
+    stacks = [stack * bb] * 2
+    game = pokerengine.Game(stacks, deck, button, bb // 2, bb)
+    for agent in agents:
+        agent.new_hand(stacks, deck, button, bb // 2, bb)
+    while not game.done:
+        kind, amount = agents[game.to_act].act()
+        for agent in agents:
+            agent.observe(kind, amount)
+        if kind == FOLD:
+            game.fold()
+        elif kind == CALL:
+            game.check_call()
+        else:
+            game.raise_to(amount)
+    return game.expected_payoffs[0] / bb
+
+
+def _work(job: tuple) -> tuple:
+    model, seed, decks, stack, iterations, first_street = job
+    torch.set_num_threads(1)
+    net, _ = load(model)
+    rng = np.random.default_rng(seed)
+    pairs, searches, seconds, slowest, fallbacks = [], 0, 0.0, 0.0, 0
+    for _ in range(decks):
+        deck = [int(c) for c in rng.permutation(52)[:9]]
+        button = int(rng.integers(2))
+        shared = int(rng.integers(2 ** 31))      # both runs of a deck use the same luck
+        total = 0.0
+        for seat in (0, 1):
+            thinker = SearchAgent(net, seat, seed=[shared, seat], iterations=iterations, first_street=first_street)
+            plain = NetAgent(net, 1 - seat, seed=[shared, 1 - seat])
+            won = play([thinker, plain] if seat == 0 else [plain, thinker], deck, button, stack, 100)
+            total += won if seat == 0 else -won
+            searches += thinker.searches
+            seconds += thinker.seconds
+            slowest = max(slowest, thinker.slowest)
+            fallbacks += thinker.fallbacks
+        pairs.append(total / 2)
+    return pairs, searches, seconds, slowest, fallbacks
+
+
+def match(model: str, decks=1000, workers=8, stack=100, iterations=150, first_street=2, seed=1, log=True) -> dict:
+    """Search against no search with the same network, `decks` decks played both ways round."""
+    os.environ["RAYON_NUM_THREADS"] = "1"
+    chunk = 10
+    jobs = [(model, [seed, k], chunk, stack, iterations, first_street) for k in range(max(decks // chunk, 1))]
+    pairs, searches, seconds, slowest, fallbacks, start = [], 0, 0.0, 0.0, 0, time.time()
+    with mp.get_context("spawn").Pool(workers) as pool:
+        for done, part in enumerate(pool.imap_unordered(_work, jobs), 1):
+            pairs += part[0]
+            searches, seconds, fallbacks = searches + part[1], seconds + part[2], fallbacks + part[4]
+            slowest = max(slowest, part[3])
+            if log and (done == len(jobs) or done % max(len(jobs) // 10, 1) == 0):
+                x = 100 * np.array(pairs)
+                print(f"{2 * len(x):6,} hands | search {x.mean():+7.1f} BB/100 ± {x.std(ddof=1) / len(x) ** 0.5:.1f} | "
+                      f"{searches:,} solves, {seconds / max(searches, 1):.2f}s each, slowest {slowest:.1f}s | "
+                      f"{fallbacks} unread streets | {(time.time() - start) / 60:.1f} min", flush=True)
+    x = 100 * np.array(pairs)
+    return {"rate": x.mean(), "error": x.std(ddof=1) / len(x) ** 0.5, "hands": 2 * len(x),
+            "searches": searches, "seconds": seconds / max(searches, 1), "fallbacks": fallbacks}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Search on the turn and river against the same network without it.")
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--decks", type=int, default=1000, help="each is played twice, seats swapped")
+    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--stack", type=int, default=100, help="in big blinds")
+    parser.add_argument("--iterations", type=int, default=150)
+    parser.add_argument("--first-street", type=int, default=2, choices=(2, 3), help="2 = turn and river, 3 = river only")
+    parser.add_argument("--seed", type=int, default=1)
+    opts = parser.parse_args()
+    match(opts.model, opts.decks, opts.workers, opts.stack, opts.iterations, opts.first_street, opts.seed)
+
+
+if __name__ == "__main__":
+    main()

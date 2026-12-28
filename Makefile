@@ -33,6 +33,52 @@ install:
 all: clean install test black check_code
 
 # ----------------------------------
+#          RUST ENGINE
+# ----------------------------------
+
+# Rebuild the Rust engine into the project environment (needed after editing engine/src)
+engine:
+	@uv sync --reinstall-package pokerengine
+
+# Rule scenarios, evaluator checks and chip-conservation property tests
+engine-test:
+	@cd engine && cargo test --release
+	@uv run pytest tests/test_engine.py -q
+
+# Hands per second on one core, random play
+engine-bench:
+	@cd engine && cargo run --release --bin bench
+
+# Compare every decision and payoff against PokerKit (HANDS=2000000 WORKERS=10)
+engine-diff:
+	@uv run python -m tests.engine_diff --hands $(or $(HANDS),200000) --workers $(or $(WORKERS),8)
+
+# Watch hands in the terminal (PLAYERS=2..6, DELAY=seconds per action)
+watch:
+	@uv run python -m pokerStats.viewer --players $(or $(PLAYERS),6) --delay $(or $(DELAY),0.9)
+
+MINUTES ?= 30
+train-mini:
+	uv run python -m pokerStats.learn.train --players $(or $(PLAYERS),2) --minutes $(MINUTES) --out checkpoints/mini_$(or $(PLAYERS),2)p.pt
+
+# The trained agent's most notable hands, replayed in the table viewer
+highlights:
+	uv run python -m pokerStats.learn.highlights --model $(or $(MODEL),checkpoints/all_sizes_9.pt) --players $(or $(PLAYERS),6)
+
+# One network for every table size from 2 to 9 players
+train-all:
+	uv run python -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --minutes $(MINUTES) --tables 4096 --out checkpoints/all_sizes.pt
+
+learn-test:
+	uv run pytest tests/test_learn.py -q
+
+# The agent thinking on the turn and river against the same network without search
+search-match:
+	uv run python -m pokerStats.learn.search --model $(or $(MODEL),checkpoints/all_sizes_9.pt) --decks $(or $(DECKS),1000)
+
+.PHONY: search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
+
+# ----------------------------------
 #          RL TRAINING
 # ----------------------------------
 

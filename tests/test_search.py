@@ -1,0 +1,87 @@
+import numpy as np
+import torch
+
+import pokerengine
+from pokerStats.learn.actions import CALL, legal_bands, to_engine
+from pokerStats.learn.agent import NetAgent
+from pokerStats.learn.net import PokerNet
+from pokerStats.learn.search import COMBOS, SearchAgent, band_of, combo, match, play, range_policy
+from pokerStats.learn.selfplay import Config, Trainer, choose
+
+torch.set_num_threads(1)
+
+
+def calling_net():
+    """An untrained network that mostly calls, so hands reach the river."""
+    torch.manual_seed(0)
+    net = PokerNet(64, 1)
+    with torch.no_grad():
+        net.policy[-1].bias[CALL] = 4.0
+    return net
+
+
+def test_combo_order_matches_the_solver():
+    assert len(COMBOS) == 1326 and all(combo(c) == k for k, c in enumerate(COMBOS))
+    game = pokerengine.Game([10000, 10000], [0, 1, 2, 3, 40, 29, 18, 7, 38], 0, 50, 100)
+    while game.street < 3:
+        game.check_call()
+    solver = pokerengine.Solver(game, np.ones((2, 1326), dtype=np.float32))
+    solver.run(5)
+    _, actions, probs = solver.strategy([])
+    blocked = np.isin(COMBOS, game.board).any(axis=1)
+    np.testing.assert_allclose(probs.sum(axis=0), np.where(blocked, 0, 1), atol=1e-4)
+
+
+def test_every_amount_maps_back_to_the_band_it_came_from():
+    env, rng = pokerengine.BatchEnv(1, 2, stack=10000, sb=50, bb=100, seed=3), np.random.default_rng(3)
+    for _ in range(300):
+        obs = env.encode()
+        mask, lo, hi = legal_bands(obs)
+        for action in np.nonzero(mask[0])[0]:
+            kind, amount = to_engine(np.array([action]), obs, lo, hi, rng)
+            assert band_of(int(kind[0]), int(amount[0]), obs, hi) == action
+        action = rng.choice(np.nonzero(mask[0])[0], size=1)
+        env.step(*to_engine(action, obs, lo, hi, rng), auto_reset=True)
+
+
+def test_range_policy_equals_the_network_on_the_real_hand():
+    trainer = Trainer(Config(players=2, tables=64, steps=8, device="cpu"))
+    trainer.train(updates=3)
+    net = trainer.net.eval()
+    env = pokerengine.BatchEnv(1, 2, stack=10000, sb=50, bb=100, seed=5)
+    obs = env.encode()
+    mask, _, _ = legal_bands(obs)
+    table = range_policy(net, obs, mask)
+    action, logp, _ = choose(net, obs, mask, np.array([0]), "cpu", with_value=False)
+    assert abs(np.log(table[combo(obs["hole"][0]), action[0]]) - logp[0]) < 1e-4
+
+
+def test_search_never_uses_the_opponents_cards_and_plays_whole_hands():
+    net, rng = calling_net(), np.random.default_rng(0)
+    solved = 0
+    for hand in range(8):
+        deck = [int(c) for c in rng.permutation(52)[:11]]
+        swapped = deck[:2] + deck[9:11] + deck[4:9]
+        # The first decision is the same whatever the opponent holds.
+        ranges = []
+        for cards in (deck[:9], swapped):
+            agents = [SearchAgent(net, 0, seed=hand, first_street=3, iterations=10), NetAgent(net, 1, seed=hand)]
+            result = play(agents, cards, hand % 2, 50, 100)
+            assert -50 <= result <= 50 and np.isfinite(agents[0].ranges).all() and agents[0].fallbacks == 0
+            solved += agents[0].searches
+            for agent in agents[:1]:
+                agent.new_hand([5000, 5000], cards, hand % 2, 50, 100)
+                for _ in range(6):
+                    agent.observe("call", 0)
+                actions, probs = agent.solve()
+                ranges.append(probs)
+        np.testing.assert_array_equal(*ranges)
+    assert solved > 0
+
+
+def test_small_match_runs(tmp_path):
+    from pokerStats.learn.net import save
+    path = str(tmp_path / "net.pt")
+    save(calling_net(), path)
+    result = match(path, decks=20, workers=2, iterations=10, first_street=3, log=False)
+    assert result["hands"] == 40 and result["searches"] > 0

@@ -1,0 +1,177 @@
+"""Tests for the self-play learner (action bands, network, rollout bookkeeping, evaluation)."""
+import numpy as np
+import pytest
+
+pokerengine = pytest.importorskip("pokerengine")
+torch = pytest.importorskip("torch")
+
+from pokerStats.learn.actions import ALL_IN, CALL, FOLD, MIN_RAISE, N_ACTIONS, legal_bands, to_engine
+from pokerStats.learn.evaluate import probe, versus_simple
+from pokerStats.learn.net import PokerNet, to_tensors
+from pokerStats.learn.selfplay import Config, Trainer
+
+
+def small_trainer(players=2, **kw):
+    return Trainer(Config(players=players, tables=64, steps=12, width=64, blocks=1, minibatch=512,
+                          device="cpu", **kw))
+
+
+@pytest.mark.parametrize("players", [2, 6, 9])
+def test_every_band_choice_is_a_legal_engine_action(players):
+    env = pokerengine.BatchEnv(256, players, sb=50, bb=100, seed=3, stack_range=(2000, 20000))
+    rng = np.random.default_rng(0)
+    seen = np.zeros(N_ACTIONS, dtype=bool)
+    for _ in range(300):
+        obs = env.encode()
+        mask, lo, hi = legal_bands(obs)
+        assert mask[:, CALL].all() and (mask[:, FOLD] == obs["can_fold"]).all()
+        assert (mask[:, ALL_IN] == obs["can_raise"]).all()
+        weights = mask / mask.sum(axis=1, keepdims=True)
+        action = (rng.random((256, 1)) > weights.cumsum(axis=1)).sum(axis=1)
+        assert mask[np.arange(256), action].all()
+        seen[action] = True
+        kind, amount = to_engine(action, obs, lo, hi, rng)
+        raising = kind == 2
+        assert (amount[raising] >= obs["min_raise_to"][raising]).all()
+        assert (amount[raising] <= obs["max_raise_to"][raising]).all()
+        assert (amount[action == MIN_RAISE] == obs["min_raise_to"][action == MIN_RAISE]).all()
+        assert (amount[action == ALL_IN] == obs["max_raise_to"][action == ALL_IN]).all()
+        env.step(kind, amount, auto_reset=True)   # raises ValueError on any illegal action
+    assert seen.all(), "every band should be reachable"
+
+
+def test_observation_is_relative_to_the_player_to_act():
+    # Seat 0 is the button and acts first heads-up; after its raise, seat 1 sees it as "seat 1".
+    deck = np.array([[48, 49, 0, 5, 10, 19, 28, 33, 38]], dtype=np.int64)
+    env = pokerengine.BatchEnv(1, 2, stack=10000, sb=50, bb=100)
+    env.reset(decks=deck, buttons=np.array([0], dtype=np.int64))
+    obs = env.encode()
+    assert obs["seat"][0] == 0 and list(obs["hole"][0]) == [48, 49]
+    assert list(obs["opp_hole"][0, 0]) == [0, 5] and (obs["opp_hole"][0, 1:] == -1).all()
+    assert (obs["board"][0] == -1).all() and (obs["hist_code"][0] == 0).all()
+    assert obs["seats"][0, 0, 8] == 1.0 and obs["seats"][0, 1, 10] == 1.0   # we are button, they are BB
+
+    env.step(np.array([2], dtype=np.int64), np.array([300], dtype=np.int64))
+    obs = env.encode()
+    assert obs["seat"][0] == 1 and list(obs["hole"][0]) == [0, 5]
+    assert obs["hist_code"][0, 0] == 1 + 4 * 1 + 3          # the opponent (relative seat 1) raised
+    assert obs["hist_f"][0, 0, 0] == pytest.approx((300 - 100) / (150 + 50) / 4)
+    assert obs["to_call"][0] == 200 and obs["seats"][0, 0, 10] == 1.0
+
+
+def test_network_masks_illegal_actions_and_hides_nothing_from_value():
+    env = pokerengine.BatchEnv(32, 6, sb=50, bb=100, seed=1)
+    obs = env.encode()
+    mask, _, _ = legal_bands(obs)
+    net = PokerNet(width=64, blocks=1)
+    logp, value = net(to_tensors(obs, "cpu"), torch.from_numpy(mask))
+    probs = logp.exp()
+    assert probs.shape == (32, N_ACTIONS) and value.shape == (32,)
+    assert torch.allclose(probs.sum(dim=1), torch.ones(32), atol=1e-5)
+    assert (probs[~torch.from_numpy(mask)] < 1e-6).all()
+
+    # The policy must not change when only the opponents' cards change; the value may.
+    other = dict(obs)
+    other["opp_hole"] = np.where(obs["opp_hole"] >= 0, (obs["opp_hole"] + 7) % 52, -1)
+    logp2, value2 = net(to_tensors(other, "cpu"), torch.from_numpy(mask))
+    assert torch.equal(logp, logp2) and not torch.equal(value, value2)
+
+
+@pytest.mark.parametrize("players", [2, 3])
+def test_rollout_gives_every_decision_its_hand_result(players):
+    trainer = small_trainer(players, lam=1.0)
+    trainer.net.eval()
+    batch = trainer.rollout()
+    size = len(batch["action"])
+    assert size > 64 * 12 * 0.9 and trainer.hands > 0
+    assert batch["mask"][np.arange(size), batch["action"]].all()
+    # With lambda = 1 the return of a decision is exactly the hand's result for that seat, so
+    # across all seats of all (zero-sum) hands the returns of final decisions cannot all share a sign.
+    assert np.isfinite(batch["ret"]).all() and batch["ret"].min() < 0 < batch["ret"].max()
+    # Nobody can lose more than a 200 BB stack or win more than everyone else's.
+    assert batch["ret"].min() >= -200 / 20 - 1e-4 and batch["ret"].max() <= (players - 1) * 200 / 20 + 1e-4
+
+
+def test_update_changes_the_policy_and_pool_fills():
+    trainer = small_trainer(snapshot_every=1)
+    before = [p.detach().clone() for p in trainer.net.parameters()]
+    trainer.train(updates=2, log_every=100)
+    assert any(not torch.equal(a, b) for a, b in zip(before, trainer.net.parameters()))
+    assert len(trainer.pool) == 2 and trainer.updates == 2
+    batch = trainer.rollout()   # now includes tables against a past version
+    assert len(batch["action"]) > 0
+
+
+def test_evaluation_helpers_run():
+    net = PokerNet(width=64, blocks=1).eval()
+    rate, error, hands = versus_simple(net, "call", tables=64, hands_per_table=5)
+    assert hands == 320 and np.isfinite(rate) and error > 0
+    result = probe(net, "7h 2c")
+    assert result["fold"] + result["call"] == pytest.approx(1.0, abs=1e-5)
+
+
+def test_mini_training_learns_to_beat_random_play():
+    """A short CPU run from scratch must end up clearly ahead of a player acting at random."""
+    trainer = Trainer(Config(tables=256, steps=24, width=96, blocks=1, minibatch=2048, device="cpu", seed=1))
+    trainer.train(updates=25, log_every=1000)
+    rate, error, hands = versus_simple(trainer.net.eval(), "random", tables=256, hands_per_table=20)
+    assert rate - 3 * error > 100, f"{rate:+.0f} BB/100 ± {error:.0f} over {hands} hands"
+
+
+def test_one_network_trains_on_several_table_sizes_at_once():
+    trainer = Trainer(Config(players=[2, 3, 9], tables=96, steps=12, width=64, blocks=1, minibatch=512,
+                             device="cpu", lam=1.0, pool_fraction=0.3, snapshot_every=1))
+    assert sum(trainer.table_counts.values()) == 96 and set(trainer.table_counts) == {2, 3, 9}
+    trainer.train(updates=2, log_every=100)            # second rollout plays against a past version
+    trainer.net.eval()
+    batch = trainer.rollout()
+    size = len(batch["action"])
+    assert size > 0 and batch["mask"][np.arange(size), batch["action"]].all()
+    assert np.isfinite(batch["ret"]).all() and batch["ret"].min() >= -200 / 20 - 1e-4
+    # Decisions from every table size are in the batch: the number of opponents' hole-card slots
+    # filled in the value input is players - 1.
+    opponents = (batch["opp_hole"][:, :, 0] >= 0).sum(axis=1)
+    assert {1, 2, 8} <= set(opponents.tolist())
+
+
+def test_exploiter_trains_only_against_the_frozen_target():
+    from pokerStats.learn.exploit import exploit
+    target = PokerNet(width=64, blocks=1)
+    before = [p.detach().clone() for p in target.parameters()]
+    trainer, (rate, error, hands) = exploit(target, players=2, updates=3, tables=64, device="cpu", log_every=100)
+    assert all(torch.equal(a, b) for a, b in zip(before, target.parameters())) and not trainer.pool
+    batch = trainer.rollout()
+    assert 0 < len(batch["action"]) and np.isfinite(rate) and hands > 0
+
+
+def test_six_seat_checkpoints_still_load():
+    from pokerStats.learn.net import upgrade_six_seat_state
+    new = PokerNet(width=64, blocks=1).state_dict()
+    old = {k: v.clone() for k, v in new.items()}
+    old["table_in.weight"] = torch.randn(64, 6 * 11 + 19)
+    old["hist_in.weight"] = torch.randn(64, 40 * 32)
+    old["hist_emb.weight"] = torch.randn(25, 24)
+    old["opp_in.weight"] = torch.randn(32, 5 * 64)
+    up = upgrade_six_seat_state(old, new)
+    PokerNet(width=64, blocks=1).load_state_dict(up)
+    assert (up["table_in.weight"][:, 66:99] == 0).all()          # seats 7-9 start silent
+    assert (up["opp_in.weight"][:, 5 * 64:] == 0).all()
+    assert torch.equal(up["table_in.weight"][:, 0], old["table_in.weight"][:, 0])
+    assert upgrade_six_seat_state(new, new) is new
+
+
+def test_highlights_find_and_replay():
+    from rich.console import Console
+    from rich.live import Live
+    from pokerStats.learn import highlights
+    from pokerStats.viewer import NAMES, Seat, TableView
+    hands = highlights.find(PokerNet(width=64, blocks=1).eval(), players=3, hands=40, top=1, seed=3)
+    assert hands and hands[0]["group"] == "pot"
+    hand = hands[0]
+    assert "BIGGEST POT" in highlights.describe(hand)
+    script = [tuple(a) for a in hand["actions"]]
+    seats = [Seat(NAMES[i], highlights.Replay(script), "net", hand["stacks"][i]) for i in range(3)]
+    view = TableView(seats, delay=0, console=Console(file=open("/dev/null", "w"), width=100))
+    with Live(console=view.console, auto_refresh=False) as live:
+        view.play_hand(live, deck=list(hand["deck"]), button=hand["button"], title="replay")
+    assert not script and list(view.game.payoffs) == hand["payoffs"]     # the replay is the same hand

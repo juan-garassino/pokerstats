@@ -8,3 +8,6 @@
 .venv/
 checkpoints/
 raw_data/
+
+# Rust engine build output
+engine/target/

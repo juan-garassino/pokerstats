@@ -39,6 +39,68 @@ POKERSTATS/
 └── setup.py
 ```
 
+### Rust engine (`engine/`, Python module `pokerengine`)
+The source of truth for game rules. Exact No-Limit Hold'em for 2-9 players, integer chips
+(`MAX_PLAYERS` in `game.rs`; the encoder widths in `python.rs` and the sizes at the top of
+`pokerStats/learn/net.py` follow it).
+
+- `engine/src/game.rs` — `State`: blinds, turn order, min-raise, reopening, side pots, payoffs.
+- `engine/src/eval.rs` — 5-7 card evaluator. Cards are `0..52`, `rank = c // 4`, `suit = c % 4`
+  in `"23456789TJQKA"` x `"cdhs"` order.
+- `engine/src/python.rs` — `Game(stacks, deck, button, sb, bb)` for one table with an explicit
+  deck; `BatchEnv(tables, players, stack, sb, bb, seed, stack_range, ev_samples)` for many
+  tables as NumPy arrays: `reset(stacks, mask, decks, buttons)`, `step(kind, amount, auto_reset)`,
+  `encode()` (the learner's input, relative to the player to act: cards, seats, betting history
+  with sizes, legal range, plus `finished` / `final_payoff` in BB for hands that just ended),
+  `observe`; `random_playouts` for benchmarking.
+- Actions: `0` fold, `1` check/call, `2` raise-to `amount` (total street commitment). Any amount
+  between `min_raise_to` and `max_raise_to` is legal; sizing menus live in `pokerStats/sizing.py`.
+- `engine/src/solve.rs` — `Solver`: heads-up turn/river solver for whole ranges (discounted regret
+  minimisation). From Python: `Solver(game, ranges, path)`, `.run(n)`, `.strategy(path)`,
+  `.exploitability()`. Checked in `engine/tests/solver.rs`, including a spot with an exact answer.
+- `engine/tests/rules.rs` — one test per rule. `tests/engine_diff.py` replays random hands
+  against PokerKit. Run both after any change to `game.rs`.
+- After editing `engine/src`, run `make engine` to rebuild it into the environment.
+
+New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizing),
+`pokerStats/bots.py` (baseline bots), `pokerStats/viewer.py` (Rich terminal table,
+`make watch`), and the self-play learner `pokerStats/learn/`:
+
+- `actions.py` — 14 actions: fold, call, min-raise, ten pot-fraction raise bands (exact amount
+  drawn inside the band), all-in. `legal_bands(obs)` and `to_engine(...)`.
+- `net.py` — `PokerNet`: card embeddings + betting-history tokens + seat features. The policy
+  sees only the acting player's view; the value head also gets opponents' hole cards and is
+  used in training only. The layout of `BatchEnv.encode()` and the sizes at the top of `net.py`
+  must stay in sync.
+- `selfplay.py` — `Config`, `Trainer`: PPO over thousands of tables, reward = the seat's hand
+  result in BB (all-ins scored by average over runouts), no shaping, pool of past versions.
+- `envs.py` — `MixedEnv`: tables of different sizes (2-9 players) stepped in one batch, so one
+  network trains on every size. `Config.players` is an int or a list; `DEFAULT_MIX` sets the shares.
+- `evaluate.py` — `versus_simple` (always-call, random, another net), `versus_bots`, `probe`, `report`.
+  CLI: `python -m pokerStats.learn.evaluate --model A [--against B] --players 2 6`.
+- `exploit.py` — trains a fresh network against a frozen checkpoint to measure how exploitable it is:
+  `python -m pokerStats.learn.exploit --model CHECKPOINT --players 2 --minutes 30`.
+- `agent.py` — `NetAgent`, a trained net as one seat at a `Game` table. The viewer seats it with
+  `--agent CHECKPOINT [--agent-seats N]`; any agent with `new_hand`/`observe` is told every action.
+- `highlights.py` — searches self-play for a checkpoint's most notable hands (biggest pots, bluffs
+  that worked, light calls, big folds), saves them as JSON and replays them in the viewer:
+  `python -m pokerStats.learn.highlights --model CHECKPOINT --players 6` (`--text` prints them,
+  `--replay FILE` shows saved ones). `TableView.play_hand(deck=, button=, title=)` fixes the deal.
+- `search.py` — `SearchAgent`: the network plays preflop and flop while both sides' ranges are tracked;
+  the turn and river are solved. Heads-up only. The CLI plays it against the same network without search:
+  `python -m pokerStats.learn.search --model CHECKPOINT --decks 2000 [--first-street 3]`.
+- `slumbot.py` — heads-up match against Slumbot's public API:
+  `python -m pokerStats.learn.slumbot --model CHECKPOINT --hands 2000`.
+- `train.py` — CLI: `make train-mini`, or `python -m pokerStats.learn.train --players 2 --minutes 30`.
+  `--players 2 3 4 5 6 7 8 9` (`make train-all`) trains one network for all table sizes; `--resume` continues
+  from saved weights.
+
+`scripts/gpu_train.sh MINUTES [CHECKPOINT]` sets up a fresh Linux GPU machine and trains all table
+sizes with a larger network. Networks never go in git: checkpoints are gitignored; copy them by hand.
+
+Tests: `tests/test_learn.py`, `tests/test_search.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
+`pokerStats/rl/poker_env.py`, whose betting rules are wrong; do not build new work on it.
+
 ### Reference folder policy
 `reference/` is the target architecture — read-only source of truth. When modifying code in `pokerStats/`, use reference files for data types, interfaces, and patterns. Do not copy them directly — adapt their logic to the existing `pokerStats/` structure. Example: `"refactor pokerStats/detector.py to use the GameState interface from reference/pokerstars_detector.py"`
 
