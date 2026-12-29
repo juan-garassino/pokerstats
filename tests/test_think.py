@@ -62,3 +62,13 @@ def test_a_minute_of_thinking_writes_files(tmp_path):
     save(calling_net(), path)
     assert think.think(path, str(tmp_path / "out"), minutes=0.15, workers=1, turn_share=0.0) > 0
     assert list((tmp_path / "out").glob("*.npz"))
+
+
+def test_the_flop_can_be_solved_too():
+    from pokerStats.learn.leaf import LeafNet
+    rng, streets, leaf = np.random.default_rng(1), set(), LeafNet(8).engine()
+    while 3 not in streets:
+        for one in think.one_hand(calling_net(), rng, first_street=1, iterations=3, leaf=leaf):
+            streets.add(int((one["board"][0] >= 0).sum()))
+            np.testing.assert_allclose(one["target"][0].astype(float).sum(axis=1), 1, atol=5e-3)
+            assert (one["target"][0][:, ~one["mask"][0]] < 1e-6).all()
