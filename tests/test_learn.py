@@ -7,7 +7,7 @@ torch = pytest.importorskip("torch")
 
 from pokerStats.learn.actions import ALL_IN, CALL, FOLD, MIN_RAISE, N_ACTIONS, legal_bands, to_engine
 from pokerStats.learn.evaluate import probe, versus_simple
-from pokerStats.learn.net import PokerNet, to_tensors
+from pokerStats.learn.net import PokerNet, load, save, to_tensors
 from pokerStats.learn.selfplay import Config, Trainer
 
 
@@ -175,3 +175,24 @@ def test_highlights_find_and_replay():
     with Live(console=view.console, auto_refresh=False) as live:
         view.play_hand(live, deck=list(hand["deck"]), button=hand["button"], title="replay")
     assert not script and list(view.game.payoffs) == hand["payoffs"]     # the replay is the same hand
+
+
+def test_a_restart_carries_on_where_training_stopped(tmp_path):
+    first = small_trainer()
+    first.train(updates=2)
+    path = str(tmp_path / "run.pt")
+    save(first.net, path, trainer=first.state())
+
+    net, extra = load(path)
+    second = small_trainer()
+    second.net.load_state_dict(net.state_dict())
+    second.restore(extra["trainer"])
+    assert (second.updates, second.hands, second.minutes) == (first.updates, first.hands, first.minutes)
+    moments = [t.opt.state_dict()["state"][0]["exp_avg"] for t in (first, second)]
+    assert torch.equal(*moments)
+
+    second.train(updates=4)
+    assert second.updates == 4
+    # The last update of the schedule runs at three quarters of the way down.
+    lr = second.opt.param_groups[0]["lr"]
+    assert abs(lr - (3e-4 + (3e-5 - 3e-4) * 0.75)) < 1e-9

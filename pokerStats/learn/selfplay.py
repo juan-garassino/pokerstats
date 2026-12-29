@@ -30,16 +30,17 @@ class Config:
     ev_samples: int = 32         # runouts averaged when a hand ends all-in early
     width: int = 256
     blocks: int = 2
-    lr: float = 3e-4
+    lr: float = 3e-4             # learning rate at the start ...
+    lr_final: float = 3e-5       # ... and at the end (linear in between)
     epochs: int = 2
     minibatch: int = 8192
     clip: float = 0.2
     negative_clip: float = 3.0   # AlphaHoldem's third clip: cap on the ratio when the advantage is negative
     lam: float = 0.95
-    entropy: float = 0.02        # exploration bonus at the start of training ...
-    entropy_final: float = 0.003  # ... and at the end (linear in between)
+    entropy: float = 0.05        # exploration bonus at the start of training ...
+    entropy_final: float = 0.01  # ... and at the end (linear in between)
     value_coef: float = 0.5
-    pool_fraction: float = 0.2   # share of tables where the learner faces a past version of itself
+    pool_fraction: float = 0.0   # optional share of tables against a past version (0 = only its current self)
     station_fraction: float = 0.0   # optional share of tables against a player who always check/calls
     pool_size: int = 8
     snapshot_every: int = 20     # updates between snapshots added to the pool
@@ -74,6 +75,30 @@ class Trainer:
         self.updates = 0
         self.hands = 0
         self.decisions = 0
+        self.minutes = 0.0           # training time so far, across restarts
+
+    def state(self) -> dict:
+        """Everything besides the weights that a restart needs to carry on where it stopped."""
+        return {"opt": self.opt.state_dict(), "pool": [p.state_dict() for p in self.pool],
+                "updates": self.updates, "hands": self.hands, "decisions": self.decisions,
+                "minutes": self.minutes, "rng": self.rng.bit_generator.state, "torch_rng": torch.get_rng_state()}
+
+    def restore(self, state: dict):
+        self.opt.load_state_dict(state["opt"])
+        self.pool = []
+        for weights in state["pool"]:
+            self.pool.append(self._frozen())
+            self.pool[-1].load_state_dict(weights)
+        for key in ("updates", "hands", "decisions", "minutes"):
+            setattr(self, key, state[key])
+        self.rng.bit_generator.state = state["rng"]
+        torch.set_rng_state(state["torch_rng"].cpu())
+
+    def _frozen(self) -> PokerNet:
+        frozen = copy.deepcopy(self.net).eval()
+        for p in frozen.parameters():
+            p.requires_grad_(False)
+        return frozen
 
     # ── rollout ───────────────────────────────────────────────────────────
     def rollout(self) -> dict:
@@ -213,27 +238,28 @@ class Trainer:
 
         self.updates += 1
         if self.target is None and self.updates % cfg.snapshot_every == 0:
-            frozen = copy.deepcopy(self.net).eval()
-            for p in frozen.parameters():
-                p.requires_grad_(False)
-            self.pool.append(frozen)
+            self.pool.append(self._frozen())
             self.pool = self.pool[-cfg.pool_size:]
         n = max(stats.pop("n"), 1)
         return {k: v / n for k, v in stats.items()}
 
     def train(self, updates: int = 0, minutes: float = 0.0, log_every: int = 10, on_log=None):
         """Train for a number of updates and/or a time budget, whichever is given (both: first hit)."""
-        start = time.time()
-        hands_at_log, time_at_log = self.hands, start
+        start = time.time() - self.minutes * 60
+        hands_at_log, time_at_log = self.hands, time.time()
         while True:
             progress = max(self.updates / updates if updates else 0.0,
                            (time.time() - start) / (minutes * 60) if minutes else 0.0)
-            self.entropy = self.cfg.entropy + (self.cfg.entropy_final - self.cfg.entropy) * min(progress, 1.0)
+            progress = min(progress, 1.0)
+            self.entropy = self.cfg.entropy + (self.cfg.entropy_final - self.cfg.entropy) * progress
+            for group in self.opt.param_groups:
+                group["lr"] = self.cfg.lr + (self.cfg.lr_final - self.cfg.lr) * progress
             self.net.eval()
             batch = self.rollout()
             self.net.train()
             stats = self.update(batch)
             elapsed = time.time() - start
+            self.minutes = elapsed / 60
             finished = (updates and self.updates >= updates) or (minutes and elapsed >= minutes * 60)
             if self.updates % log_every == 0 or finished:
                 rate = (self.hands - hands_at_log) / max(time.time() - time_at_log, 1e-9)
