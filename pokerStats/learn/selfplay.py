@@ -349,7 +349,9 @@ class Trainer:
         data["adv"] = (adv_all - adv_all.mean()) / (adv_all.std() + 1e-8)
 
         stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "pull": 0.0, "n": 0}
-        lessons = self.thoughts.refresh() if self.thoughts else 0
+        if self.thoughts and (self.thoughts.data is None or self.updates % 20 == 0):
+            self.thoughts.refresh()          # new solved hands may have arrived
+        lessons = self.thoughts is not None and self.thoughts.data is not None
         if lessons:
             from .think import distance
         # Share of the results the value estimate explained before this update.

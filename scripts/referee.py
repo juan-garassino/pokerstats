@@ -4,6 +4,7 @@ stops the run if it is clearly losing ground.
     python scripts/referee.py --run checkpoints/x.pt --reference models/all_sizes_9.pt --every 30 --pid 1234
 """
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -11,9 +12,11 @@ import time
 from multiprocessing import get_context
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from pokerStats.learn.evaluate import head_to_head
+from pokerStats.learn.leaks import measure
 from pokerStats.learn.net import load
 
 # Cash heads-up and 6-handed, and 6-handed for prize money with antes and 5-100 BB.
@@ -49,6 +52,7 @@ def main():
     parser.add_argument("--every", type=float, default=30, help="minutes between checks")
     parser.add_argument("--floor", type=float, default=-10, help="stop below this average score (BB/100)")
     parser.add_argument("--tables", type=int, default=2048)
+    parser.add_argument("--spots", default=None, help="also report the river leak on the first 100 of these spots")
     opts = parser.parse_args()
     run = Path(opts.run)
     snapshot, best_path = run.with_name(f"{run.stem}_checking.pt"), run.with_name(f"{run.stem}_best.pt")
@@ -69,6 +73,9 @@ def main():
             best, note = mean, "  best so far, kept"
             shutil.copy(snapshot, best_path)
         each = ", ".join(f"{name} {m:+.1f} ± {e:.1f}" for name, (m, e) in zip(("cash 2", "cash 6", "prize 6"), parts))
+        if opts.spots:
+            leaks = measure([str(snapshot)], json.loads(Path(opts.spots).read_text())[:100], workers=3)
+            note = f" | river leak {100 * np.nanmean(leaks):.1f}% of the pot{note}"
         hands = load(str(snapshot))[1].get("hands", 0) / 1e6
         print(f"{time.strftime('%H:%M')} | {hands:.1f}M hands | average {mean:+.1f} ± {error:.1f} | {each}{note}", flush=True)
         if not running:

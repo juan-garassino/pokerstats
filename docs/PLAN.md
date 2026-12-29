@@ -13,12 +13,14 @@
 - The second long run (`checkpoints/steady.pt`, exploration 0.004, 16:53 to about 19:30) went in circles: it kept beating its own recent versions while its lead over `all_sizes_9.pt` fell from +7.8 to about +4.
 - The fix, our own code (`pokerStats/learn/anchor.py`): every update is pulled towards a slow average of the network itself, and updates are smaller (`--anchor 0.2 --clip 0.05 --lr 1e-4`). In rock, paper, scissors plain self-play circles and the anchored version settles (`tests/test_anchor.py`). The idea is known from regularised Nash dynamics (arXiv 2206.15378) and magnetic mirror descent (arXiv 2206.05825).
 - Next if needed: a value estimate per action (arXiv 2605.19235 found that the usual estimate adds noise when play is mixed; that network beat Slumbot without search after 63 hours on four RTX 5090 cards).
-- Running now, 8 hours: `checkpoints/anchored.pt`, from the average of three versions of the last run. The network to keep is the average, `anchored_avg.pt`. Scores: `anchored_referee.log` (against `all_sizes_9.pt`) and `anchored_vs_start.log` (against its own start; both must rise).
+- The anchored run (`checkpoints/anchored.pt`, 19:27 to 21:37) stopped the circling: its lead over `all_sizes_9.pt` stayed between +6.6 and +10.0 (last +9.9 ± 1.0), and it was +1.6 ± 0.9 ahead of its own start. Steady, but climbing slowly, and its river leak did not shrink (37%).
+- **Second solved-hands trial, passed:** 300 updates with the anchor and about 31,000 solved decisions, against the same training without them: river leak 24.0% instead of 37.0% (-13.0 ± 1.7), matches level (-2.5 ± 2.3 heads-up, +0.3 ± 1.5 at 6 players, +0.9 ± 0.7 for prizes), and it copies the solver nearly as well on new spots (0.68) as on ones it trained on (0.62).
+- Running now, 6 hours from 21:37: `checkpoints/main.pt` from that network, anchor plus solved hands (`--thoughts checkpoints/lessons`), while new hands are solved with its newest version every hour. Scores and river leak: `main_referee.log`. The network to keep: `main_avg.pt`.
 - **River leak test** (`pokerStats/learn/leaks.py`, 200 fixed spots in `models/river_spots.json`): the share of the pot a perfect opponent wins from a network's river play, without card luck. Difference from `all_sizes_9.pt` (39.6%):
   - exploration 0.035: +22.3 ± 4.3; 0.005: +1.0 ± 1.5; 0.015 with pot division: +6.5 ± 1.6
   - `steady_best` -3.2 ± 2.0; the end of that run +6.9 ± 2.9; average of three versions (`anchored_start`) -2.6 ± 1.8
   - **taught with solved hands: -16.0 ± 1.7** (23.6% of the pot)
-- **Learning from solved hands** (`pokerStats/learn/think.py`): the first trial used about 9,000 solved decisions (an earlier version of this file said 14,000). It lost matches against the same training without them (-18.7 ± 2.6 BB/100 heads-up, -15.0 ± 2.0 at 6 players), yet it is by far the hardest to beat on the river. Matches between our own networks misled us here. The test uses the solver's own bet sizes, which favours it somewhat. Second trial: more lessons, together with the anchor.
+- **Learning from solved hands** (`pokerStats/learn/think.py`): the first trial used about 9,000 solved decisions (an earlier version of this file said 14,000). It lost matches against the same training without them (-18.7 ± 2.6 BB/100 heads-up, -15.0 ± 2.0 at 6 players), yet it is by far the hardest to beat on the river. Matches between our own networks misled us here. The test uses the solver's own bet sizes, which favours it somewhat.
 - **The judge** (`pokerStats/learn/critic.py`, `--judge`): a value for every action and seat. It failed its first real trial: after 190 updates lessons were as noisy as before (0.395 against 0.388) and training ran at about half speed. Most of the noise in hold'em seems to be the cards, not the choices. Off by default; worth another look on a faster computer with a bigger judge.
 - Built and tested: antes (60,000 hands identical to PokerKit), prize money, memory of players, tournaments, flop search, and search at any table size once two players are left.
 - Search at 6 players, river only, once two are left: +10.1 ± 4.2 BB/100 against no search over 24,000 hands.
@@ -27,8 +29,8 @@
 - The long run's lead over `all_sizes_9.pt` levelled off, then slid (+7.8, +6.5, +5.6, +3.9). The average of three of its versions scored about +8, so `scripts/average.py` now keeps a running average (`checkpoints/steady_avg.pt`).
 
 ## 1. Read the new run
-- Continue it after a stop: `make train-more RUN=checkpoints/anchored.pt`. Progress: `checkpoints/anchored.log`.
-- Compare old and new in every format: `python scripts/exam_formats.py checkpoints/anchored_avg.pt models/all_sizes_9.pt`.
+- Continue it after a stop: `make train-more RUN=checkpoints/main.pt`. Progress: `checkpoints/main.log`.
+- Compare old and new in every format: `python scripts/exam_formats.py checkpoints/main_avg.pt models/all_sizes_9.pt`.
 - **Pass:** it clearly beats the old network and is harder to exploit. If not, keep the old one and change the exploration, not the hours.
 
 ## 2. Finish search, heads-up
