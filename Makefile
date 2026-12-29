@@ -60,7 +60,7 @@ watch:
 # Long self-play run for all table sizes. Run it again to continue after a stop or a crash.
 # The first time it starts from START if that network is there, otherwise from zero.
 RUN ?= checkpoints/self1.pt
-START ?= checkpoints/all_sizes_9.pt
+START ?= models/all_sizes_9.pt
 # Minutes for the whole run, restarts included
 TOTAL ?= 600
 train-more:

@@ -30,8 +30,8 @@
 - Slumbot over 25,000 hands, leak tests at every size, then you play it in the terminal.
 
 ## Moving to the new computer
-- Clone the repo, copy `self1.pt` and `all_sizes_9.pt` into `checkpoints/`, run `make engine`, then `uv run pytest tests/test_engine.py tests/test_learn.py tests/test_search.py`.
-- Networks are not in git, so copy them by hand. `make train-more` picks the run up from `self1.pt`; with no networks at all it starts from zero.
+- Clone the repo, run `make engine`, then `uv run pytest tests/test_engine.py tests/test_learn.py tests/test_search.py`.
+- Finished networks are in `models/`. `make train-more` starts from `models/all_sizes_9.pt`; add `START=none` to start from zero. To continue the run of 29 December instead, put `self1.pt` in `checkpoints/` first.
 - Rust and uv must be installed first.
 
 ## Docs to update

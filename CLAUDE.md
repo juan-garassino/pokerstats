@@ -99,7 +99,9 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   schedule from its weights. `make train-more` starts or continues the long run (`checkpoints/self1.pt`).
 
 `scripts/gpu_train.sh MINUTES [CHECKPOINT]` sets up a fresh Linux GPU machine and trains all table
-sizes with a larger network. Networks never go in git: checkpoints are gitignored; copy them by hand.
+sizes with a larger network. Finished networks go in `models/` (in git, under 50 MB each); work in
+progress stays in `checkpoints/`, which is gitignored. Only add a network once it is finished: every version stays
+in the history. `models/all_sizes_9.pt` is the reference (335.6M hands, all table sizes).
 
 Tests: `tests/test_learn.py`, `tests/test_search.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
 `pokerStats/rl/poker_env.py`, whose betting rules are wrong; do not build new work on it.
