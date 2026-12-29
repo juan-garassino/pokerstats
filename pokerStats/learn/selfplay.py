@@ -15,6 +15,7 @@ import numpy as np
 import torch
 
 from .anchor import follow, pull
+from .critic import Critic, by_seat, from_actor, targets
 from .actions import legal_bands, to_engine
 from .envs import MAX_PLAYERS, MixedEnv, split_tables
 from .net import GLOBAL_DIM, OBS_KEYS, SEAT_DIM, VALUE_SCALE, PokerNet, pick_device, to_tensors
@@ -47,6 +48,9 @@ class Config:
     entropy: float = 0.05        # exploration bonus at the start of training ...
     entropy_final: float = 0.01  # ... and at the end (linear in between)
     value_coef: float = 0.5
+    judge: bool = False          # value every action for every seat (`critic.py`) instead of one value per spot
+    judge_first: int = 60        # updates in which only a new judge learns and play stays as it is
+    judge_lam: float = 0.97
     anchor: float = 0.0          # pull towards a slow average of itself, so self-play does not circle
     anchor_decay: float = 0.997  # per update; 0.997 averages about the last 330 updates
     thought_coef: float = 0.5    # weight of copying the solver, when there are solved decisions
@@ -87,10 +91,15 @@ class Trainer:
             ante_share=cfg.ante_share, prize_share=cfg.prize_share)
         self.lean = np.zeros((cfg.tables, MAX_PLAYERS, 3), dtype=np.float32)   # each seat's habit
         self._new_players(np.ones(cfg.tables, dtype=bool))
+        if cfg.judge and (cfg.pool_fraction or cfg.station_fraction):
+            raise ValueError("the judge needs pure self-play")
         self.pool: list = []
         self.target = None           # a frozen network to exploit: every table is one learner seat against it
         self.entropy = cfg.entropy
         self.thoughts = None         # solved decisions to learn from (`think.Thoughts`)
+        self.judge = Critic(cfg.width, cfg.blocks).to(self.device) if cfg.judge else None
+        self.judge_opt = torch.optim.Adam([p for p in self.judge.parameters() if p.requires_grad], lr=cfg.lr, eps=1e-5) if cfg.judge else None
+        self.judged = 0              # updates the judge has learned from
         self.slow = self._frozen() if cfg.anchor > 0 else None   # the anchor (`anchor.py`)
         self.updates = 0
         self.hands = 0
@@ -101,6 +110,7 @@ class Trainer:
         """Everything besides the weights that a restart needs to carry on where it stopped."""
         return {"inputs": INPUTS, "opt": self.opt.state_dict(), "pool": [p.state_dict() for p in self.pool],
                 "updates": self.updates, "hands": self.hands, "decisions": self.decisions,
+                "judge": (self.judge.state_dict(), self.judge_opt.state_dict(), self.judged) if self.judge else None,
                 "slow": self.slow.state_dict() if self.slow else None, "minutes": self.minutes, "rng": self.rng.bit_generator.state, "torch_rng": torch.get_rng_state()}
 
     def restore(self, state: dict):
@@ -111,6 +121,10 @@ class Trainer:
             self.pool[-1].load_state_dict(weights)
         if self.slow:
             self.slow.load_state_dict(state.get("slow") or self.net.state_dict())
+        if self.judge and state.get("judge"):
+            weights, opt, self.judged = state["judge"]
+            self.judge.load_state_dict(weights)
+            self.judge_opt.load_state_dict(opt)
         for key in ("updates", "hands", "decisions", "minutes"):
             setattr(self, key, state[key])
         self.rng.bit_generator.state = state["rng"]
@@ -167,6 +181,7 @@ class Trainer:
         env.encode()  # clears results left over from the previous rollout
         store = {key: [] for key in OBS_KEYS}
         masks, actions, logps, values, valids, pots = [], [], [], [], [], []
+        judged = {key: [] for key in ("chosen", "expected", "finished", "payoff", "active", "seat")}
         room = cfg.steps + 400   # generous bound on how long the last hands take to play out
         reward_arr = np.zeros((room, T), dtype=np.float32)
         next_arr = np.full((room, T), -1, dtype=np.int64)
@@ -184,6 +199,9 @@ class Trainer:
                     reward_arr[at[has], done_tables[has]] = obs["final_payoff"][done_tables[has], seat] / VALUE_SCALE
                 last[done_tables] = -1
 
+            if self.judge:
+                judged["finished"].append(obs["finished"])
+                judged["payoff"].append(obs["final_payoff"] / VALUE_SCALE)
             active = obs["active"]
             if (step >= cfg.steps and not active.any()) or step == room:
                 break
@@ -206,6 +224,10 @@ class Trainer:
             if len(rows_opp):
                 action[rows_opp], _, _ = choose(opponent, obs, mask, rows_opp, self.device, with_value=False)
 
+            if self.judge:
+                chosen, expected = self._judge(obs, mask, active, action, seat, styled)
+                for key, value_now in (("chosen", chosen), ("expected", expected), ("active", active), ("seat", seat)):
+                    judged[key].append(value_now)
             for key in OBS_KEYS:
                 store[key].append(obs[key])
             masks.append(mask)
@@ -235,20 +257,89 @@ class Trainer:
             adv[s] = reward_arr[s] + next_value - value_arr[s] + cfg.lam * next_adv
 
         valid = np.stack(valids)
+        extra = {}
+        if self.judge:
+            worth = targets(*(np.stack(judged[key]) for key in ("chosen", "expected", "finished", "payoff")), cfg.judge_lam)
+            who = np.stack(judged["seat"])[..., None]
+            mine = lambda values: np.take_along_axis(values, who, axis=2)[..., 0]
+            expected = mine(np.stack(judged["expected"]))
+            noisy, adv = adv, (mine(worth) - expected) * valid
+            value_arr = expected
+            known = np.stack(judged["active"])
+            players = np.broadcast_to(env.players_of, known.shape)[known]
+            extra = {"judge": {
+                **{key: np.stack(store[key])[known] for key in OBS_KEYS}, "action": np.stack(actions)[known],
+                "worth": from_actor(worth[known], who[..., 0][known], players).astype(np.float32),
+                "live": (np.arange(n)[None] < players[:, None]) & (np.stack(store["seats"])[known][:, :, 5] == 0),
+            }, "noise": (float(noisy[valid].std()), float(adv[valid].std()))}
         batch = {key: np.stack(store[key])[valid] for key in OBS_KEYS}
         scale = np.maximum(np.stack(pots)[valid] / cfg.bb, 1.0) ** cfg.pot_scale
         batch.update(
             mask=np.stack(masks)[valid], action=np.stack(actions)[valid], logp=np.stack(logps)[valid],
             adv=adv[valid] / scale.astype(np.float32), ret=(adv + value_arr)[valid], adv_raw=adv[valid],
         )
+        batch.update(extra)
         self.hands += hands
         self.decisions += int(valid.sum())
         return batch
+
+    @torch.no_grad()
+    def _judge(self, obs, mask, active, action, seat, styled) -> tuple:
+        """The judge's value of the action taken and its average over the player's mix, per seat of each table."""
+        T = len(action)
+        chosen, expected = np.zeros((T, MAX_PLAYERS), dtype=np.float32), np.zeros((T, MAX_PLAYERS), dtype=np.float32)
+        rows = np.nonzero(active)[0]
+        if not len(rows):
+            return chosen, expected
+        data = to_tensors(obs, self.device, rows)
+        logp, _ = self.net(data, torch.from_numpy(mask[rows]).to(self.device), with_value=False)
+        lean = torch.from_numpy(self.lean[rows, seat[rows]] * styled[rows, seat[rows]][:, None]).to(logp)
+        mix = torch.log_softmax(logp + lean[:, [0, 1] + [2] * (logp.shape[1] - 2)], dim=-1).exp()
+        q = self.judge(data)
+        taken = torch.from_numpy(action[rows]).to(self.device)
+        players = self.env.players_of[rows]
+        average = torch.einsum("rsa,ra->rs", q, mix).cpu().numpy()
+        picked = q.gather(2, taken[:, None, None].expand(-1, q.shape[1], 1)).squeeze(2).cpu().numpy()
+        chosen[rows], expected[rows] = by_seat(picked, seat[rows], players), by_seat(average, seat[rows], players)
+        absent = np.arange(MAX_PLAYERS)[None] >= self.env.players_of[:, None]
+        chosen[absent], expected[absent] = 0.0, 0.0
+        return chosen, expected
+
+    def _teach_judge(self, lesson: dict) -> float:
+        cfg, dev, total, count = self.cfg, self.device, 0.0, 0
+        data = to_tensors(lesson, "cpu")
+        rest = {key: torch.from_numpy(lesson[key]) for key in ("action", "worth", "live")}
+        for group in self.judge_opt.param_groups:
+            group["lr"] = 2 * self.opt.param_groups[0]["lr"] if self.judged >= cfg.judge_first else cfg.lr * 3
+        self.judge.train()
+        for _ in range(cfg.epochs):
+            order = torch.randperm(len(rest["action"]))
+            for start in range(0, len(order), cfg.minibatch):
+                idx = order[start:start + cfg.minibatch]
+                q = self.judge({k: v[idx].to(dev) for k, v in data.items()})
+                taken, worth, live = (rest[key][idx].to(dev) for key in ("action", "worth", "live"))
+                guess = q.gather(2, taken[:, None, None].expand(-1, q.shape[1], 1)).squeeze(2)
+                error = torch.nn.functional.smooth_l1_loss(guess, worth, reduction="none")
+                loss = (error * live).sum() / live.sum().clamp(min=1)
+                self.judge_opt.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.judge.parameters(), 1.0)
+                self.judge_opt.step()
+                total, count = total + loss.item(), count + 1
+        self.judge.eval()
+        self.judged += 1
+        return total / max(count, 1)
 
     # ── update ────────────────────────────────────────────────────────────
     def update(self, batch: dict) -> dict:
         cfg, dev = self.cfg, self.device
         size = len(batch["action"])
+        lesson, noise = batch.pop("judge", None), batch.pop("noise", None)
+        judge_error = self._teach_judge(lesson) if lesson else 0.0
+        if lesson and self.judged <= cfg.judge_first:        # play waits until the judge knows something
+            self.updates += 1
+            return {"policy": 0.0, "value": judge_error, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0,
+                    "pull": 0.0, "explained": 0.0, "noise": noise}
         # The rollout stays in main memory; only one minibatch at a time goes to the GPU.
         data = to_tensors(batch, "cpu")
         data["mask"] = torch.from_numpy(batch["mask"])
@@ -269,7 +360,7 @@ class Trainer:
             for start in range(0, size, cfg.minibatch):
                 idx = order[start:start + cfg.minibatch]
                 mb = {k: v[idx].to(dev) for k, v in data.items()}
-                logp_all, value = self.net(mb, mb["mask"])
+                logp_all, value = self.net(mb, mb["mask"], with_value=not self.judge)
                 logp = logp_all.gather(1, mb["action"].unsqueeze(1)).squeeze(1)
                 ratio = (logp - mb["logp"]).exp()
                 a = mb["adv"]
@@ -277,7 +368,7 @@ class Trainer:
                 surrogate = torch.where(a < 0, torch.max(surrogate, cfg.negative_clip * a), surrogate)
                 probs = logp_all.exp()
                 entropy = -(probs * logp_all.clamp(min=-30)).sum(dim=1).mean()
-                value_loss = torch.nn.functional.smooth_l1_loss(value, mb["ret"])
+                value_loss = torch.nn.functional.smooth_l1_loss(value, mb["ret"]) if value is not None else torch.zeros((), device=dev)
                 loss = -surrogate.mean() + cfg.value_coef * value_loss - self.entropy * entropy
                 if self.slow:
                     with torch.no_grad():
@@ -309,7 +400,8 @@ class Trainer:
             self.pool.append(self._frozen())
             self.pool = self.pool[-cfg.pool_size:]
         n = max(stats.pop("n"), 1)
-        return {"explained": float(explained), **{k: v / n for k, v in stats.items()}}
+        stats["value"] += judge_error * n
+        return {"explained": float(explained), "noise": noise, **{k: v / n for k, v in stats.items()}}
 
     def train(self, updates: int = 0, minutes: float = 0.0, log_every: int = 10, on_log=None):
         """Train for a number of updates and/or a time budget, whichever is given (both: first hit)."""
@@ -335,6 +427,7 @@ class Trainer:
                 print(f"update {self.updates:5d} | {self.hands / 1e6:7.2f}M hands | {rate:7.0f} hands/s | "
                       f"entropy {stats['entropy']:.3f} | value loss {stats['value']:.4f} | "
                       f"explained {stats['explained']:.0%} | change {stats['change']:.4f} | clipped {stats['clipped']:.0%} | "
+                      + (f"noise {stats['noise'][1]:.3f} (was {stats['noise'][0]:.3f}) | " if stats.get("noise") else "")
                       + (f"from anchor {stats['pull']:.4f} | " if self.slow else "")
                       + (f"from solver {stats['copying']:.3f} | " if self.thoughts else "")
                       + f"{elapsed / 60:5.1f} min", flush=True)
