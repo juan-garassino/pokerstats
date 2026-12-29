@@ -26,9 +26,9 @@ def solved(count=12):
 
 def test_lessons_are_legal_and_hold_no_dealt_cards():
     for one in solved():
-        np.testing.assert_allclose(one["target"].sum(axis=1), 1, atol=1e-3)
-        assert (one["target"][~one["mask"]] < 1e-6).all()
-        assert not (one["hole"][:, :, None] == one["board"][:, None, :]).any()
+        np.testing.assert_allclose(one["target"][0].astype(float).sum(axis=1), 1, atol=5e-3)
+        assert (one["target"][0][:, ~one["mask"][0]] < 1e-6).all()
+        assert not (one["hole"][0][:, :, None] == one["board"][0][None, None, :]).any()
         assert (one["board"] >= 0).all() and "opp_hole" not in one
 
 
@@ -48,7 +48,7 @@ def test_training_moves_the_network_towards_the_solver(tmp_path):
 
 
 def test_new_files_are_picked_up_and_old_lessons_make_room(tmp_path):
-    one = {k: np.zeros((10, 2)) for k in ("hole", "target")}
+    one = {k: np.zeros((10, 1, 2)) for k in ("hole", "target")}
     thoughts = think.Thoughts(str(tmp_path), keep=15)
     for name in "abc":
         np.savez(tmp_path / f"{name}.npz", **one)

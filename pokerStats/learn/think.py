@@ -46,10 +46,11 @@ def lessons(agent: SearchAgent, rng) -> dict:
     # Mostly likely hands, some of the others, so the network has an answer for every hand.
     reach = 0.8 * reach / max(reach.sum(), 1e-30) + 0.2 * (probs.sum(axis=0) > 0.5) / max((probs.sum(axis=0) > 0.5).sum(), 1)
     rows = rng.choice(len(COMBOS), HANDS, p=reach / reach.sum())
-    out = {key: np.repeat(obs[key][:1], HANDS, axis=0) for key in KEYS}
-    out["hole"] = COMBOS[rows]
-    out["mask"] = np.repeat(mask[:1], HANDS, axis=0)
-    out["target"] = target[rows] / target[rows].sum(axis=1, keepdims=True)
+    # The situation is stored once; the hands (1, HANDS, 2) and answers (1, HANDS, 14) belong to it.
+    out = {key: obs[key][:1] for key in KEYS if key != "hole"}
+    out["mask"] = mask[:1]
+    out["hole"] = COMBOS[rows][None].astype(np.int8)
+    out["target"] = (target[rows] / target[rows].sum(axis=1, keepdims=True))[None].astype(np.float16)
     return out
 
 
@@ -90,7 +91,7 @@ def _work(job: tuple) -> int:
             name = f"{seed}_{time.time_ns()}"
             partial = Path(folder) / f"{name}.part"
             with open(partial, "wb") as file:
-                np.savez(file, **{k: np.concatenate([f[k] for f in found]) for k in found[0]})
+                np.savez_compressed(file, **{k: np.concatenate([f[k] for f in found]) for k in found[0]})
             partial.rename(Path(folder) / f"{name}.npz")
             total += len(found)
     return total
@@ -106,9 +107,9 @@ def think(model: str, folder: str, minutes: float, workers: int = 4, seed: int =
 
 
 class Thoughts:
-    """The newest solved decisions in a folder; picks up new files while training runs."""
+    """The newest `keep` solved decisions in a folder; picks up new files while training runs."""
 
-    def __init__(self, folder: str, keep: int = 1_500_000, seed: int = 0):
+    def __init__(self, folder: str, keep: int = 400_000, seed: int = 0):
         self.folder, self.keep, self.rng = Path(folder), keep, np.random.default_rng(seed)
         self.parts, self.data = {}, None
 
@@ -126,11 +127,15 @@ class Thoughts:
                 self.parts[path] = {k: v[:max(room, 0)] for k, v in part.items()}
                 room -= len(part["target"])
             self.data = {k: np.concatenate([p[k] for p in self.parts.values()]) for k in part}
-        return 0 if self.data is None else len(self.data["target"])
+        return 0 if self.data is None else self.data["target"].shape[0] * self.data["target"].shape[1]
 
     def batch(self, size: int, device) -> dict:
         rows = self.rng.integers(len(self.data["target"]), size=size)
-        out = {k: torch.from_numpy(v[rows]).to(device) for k, v in self.data.items()}
+        hands = self.rng.integers(self.data["target"].shape[1], size=size)
+        out = {k: torch.from_numpy(v[rows, hands] if k in ("hole", "target") else v[rows]).to(device)
+               for k, v in self.data.items()}
+        out["target"] = out["target"].float()
+        out["target"] = out["target"] / out["target"].sum(dim=1, keepdim=True)
         for key in ("hole", "board", "hist_code"):
             out[key] = out[key].long()
         out["opp_hole"] = torch.full((size, 8, 2), -1, device=device)

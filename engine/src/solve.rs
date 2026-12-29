@@ -514,6 +514,32 @@ impl Solver {
         out
     }
 
+    /// Replaces the average strategy at the decision after `path` (probabilities as actions x 1326, in
+    /// the order `strategy` gives them), so that `exploitability` measures somebody else's play.
+    pub fn set_strategy(&mut self, path: &[Action], probs: &[f32]) -> Result<(), String> {
+        let mut node = &mut self.root;
+        for a in path {
+            node = match node {
+                Node::Act { actions, children, .. } => {
+                    let i = actions.iter().position(|b| b == a).ok_or("the path is not in the tree")?;
+                    &mut children[i]
+                }
+                _ => return Err("the path is not in the tree".into()),
+            };
+        }
+        let Node::Act { actions, sum, .. } = node else { return Err("no decision after this path".into()) };
+        if probs.len() != actions.len() * COMBOS || probs.iter().any(|p| !p.is_finite() || *p < 0.0) {
+            return Err(format!("expected {} x {COMBOS} probabilities", actions.len()));
+        }
+        let n = self.hands.len();
+        for a in 0..actions.len() {
+            for (k, h) in self.hands.iter().enumerate() {
+                sum[a * n + k] = probs[a * COMBOS + combo_index(h[0], h[1])];
+            }
+        }
+        Ok(())
+    }
+
     /// The decision after `path`: (seat to act, actions, probabilities as actions x 1326).
     /// Hands that cannot be held get probability zero. `None` if the path leaves the first street
     /// or the tree.

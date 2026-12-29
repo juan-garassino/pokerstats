@@ -186,6 +186,13 @@ impl Solver {
         py.allow_threads(|| self.core.exploitability())
     }
 
+    /// Put another player's strategy at the decision after `path`: float32 (actions, 1326), in the order
+    /// `strategy` lists the actions. `exploitability` then measures that player.
+    fn set_strategy(&mut self, path: Vec<(i64, i64)>, probs: PyReadonlyArray2<f32>) -> PyResult<()> {
+        let flat: Vec<f32> = probs.as_array().iter().copied().collect();
+        self.core.set_strategy(&to_path(&path)?, &flat).map_err(PyValueError::new_err)
+    }
+
     /// Average result in chips for every hand of both seats at the root, as float32 (2, 1326).
     fn values<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f32>> {
         let both = py.allow_threads(|| [self.core.values(0), self.core.values(1)].concat());
