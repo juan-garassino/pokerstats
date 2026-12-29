@@ -5,6 +5,8 @@ The policy sees only what a player sees. The value estimate additionally sees th
 hole cards; it is used during training only, to make the learning signal less noisy.
 """
 
+import os
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -130,7 +132,9 @@ def upgrade_six_seat_state(old: dict, new: dict) -> dict:
 
 
 def save(net: PokerNet, path: str, **extra):
-    torch.save({"config": net.config, "state": net.state_dict(), **extra}, path)
+    # Written beside the target and swapped in, so a crash mid-save never destroys the last checkpoint.
+    torch.save({"config": net.config, "state": net.state_dict(), **extra}, f"{path}.tmp")
+    os.replace(f"{path}.tmp", path)
 
 
 def load(path: str, device="cpu") -> tuple:

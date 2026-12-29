@@ -6,6 +6,7 @@ Train a self-play agent.
 
 import argparse
 import dataclasses
+import shutil
 from pathlib import Path
 
 from .evaluate import report
@@ -25,14 +26,19 @@ def main():
     parser.add_argument("--steps", type=int, default=32)
     parser.add_argument("--width", type=int, default=256)
     parser.add_argument("--blocks", type=int, default=2)
-    parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--entropy", type=float, default=0.02, help="exploration bonus at the start")
-    parser.add_argument("--entropy-final", type=float, default=0.003, help="exploration bonus at the end")
-    parser.add_argument("--pool", type=float, default=0.2,
+    parser.add_argument("--lr", type=float, default=3e-4, help="learning rate at the start")
+    parser.add_argument("--lr-final", type=float, default=3e-5, help="learning rate at the end")
+    parser.add_argument("--entropy", type=float, default=0.05, help="exploration bonus at the start")
+    parser.add_argument("--entropy-final", type=float, default=0.01, help="exploration bonus at the end")
+    parser.add_argument("--pool", type=float, default=0.0,
                         help="share of tables played against a past version of itself (the rest: current vs current)")
     parser.add_argument("--station", type=float, default=0.0,
                         help="share of tables against an always-call player (0 = pure self-play)")
-    parser.add_argument("--resume", default=None, metavar="CHECKPOINT", help="continue from saved weights")
+    parser.add_argument("--resume", default=None, metavar="CHECKPOINT", help="continue a run where it stopped (or start from the weights of an older file)")
+    parser.add_argument("--weights-only", action="store_true",
+                        help="with --resume: keep the weights but start the schedule again")
+    parser.add_argument("--keep-every", type=float, default=0.0, metavar="MINUTES",
+                        help="also keep a dated copy of the network this often")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--eval-every", type=int, default=0, help="quick check every N updates (0 = only at the end)")
@@ -46,24 +52,36 @@ def main():
         parser.error("--mix needs one number per table size")
     mix = dict(zip(players, opts.mix)) if opts.mix else None
     cfg = Config(players=players[0] if len(players) == 1 else players, mix=mix, tables=opts.tables, steps=opts.steps, width=opts.width,
-                 blocks=opts.blocks, lr=opts.lr, entropy=opts.entropy, entropy_final=opts.entropy_final, pool_fraction=opts.pool, station_fraction=opts.station, device=opts.device, seed=opts.seed)
+                 blocks=opts.blocks, lr=opts.lr, lr_final=opts.lr_final, entropy=opts.entropy, entropy_final=opts.entropy_final, pool_fraction=opts.pool, station_fraction=opts.station, device=opts.device, seed=opts.seed)
     if opts.resume:
         saved, extra = load(opts.resume)
+        cfg.seed += extra.get("updates", 0)   # new deals, not the ones already played
         cfg.width, cfg.blocks = saved.config["width"], saved.config["blocks"]
     trainer = Trainer(cfg)
     if opts.resume:
         trainer.net.load_state_dict(saved.state_dict())
         trainer.hands = extra.get("hands", 0)
+        if "trainer" in extra and not opts.weights_only:
+            trainer.restore(extra["trainer"])
+            print(f"continuing at update {trainer.updates}, {trainer.minutes:.0f} minutes in")
     params = sum(p.numel() for p in trainer.net.parameters())
     sizes = ", ".join(f"{count} x {n}-handed" for n, count in trainer.table_counts.items())
     print(f"tables: {sizes} | {params / 1e6:.2f}M parameters | device {trainer.device}")
 
     def checkpoint(t):
         Path(opts.out).parent.mkdir(parents=True, exist_ok=True)
-        save(t.net, opts.out, train=dataclasses.asdict(cfg), hands=t.hands, updates=t.updates, players=players)
+        save(t.net, opts.out, train=dataclasses.asdict(cfg), hands=t.hands, updates=t.updates, players=players,
+             trainer=t.state())
+
+    kept = trainer.minutes
 
     def on_log(t):
+        nonlocal kept
         checkpoint(t)
+        if opts.keep_every and t.minutes - kept >= opts.keep_every:
+            kept = t.minutes
+            out = Path(opts.out)
+            shutil.copy(out, out.with_name(f"{out.stem}_{t.minutes:04.0f}min{out.suffix}"))
         if opts.eval_every and t.updates % opts.eval_every == 0:
             report(t.net, cfg.players, t.device, quick=True)
             t.net.train()

@@ -57,6 +57,18 @@ engine-diff:
 watch:
 	@uv run python -m pokerStats.viewer --players $(or $(PLAYERS),6) --delay $(or $(DELAY),0.9)
 
+# Long self-play run for all table sizes. Run it again to continue after a stop or a crash.
+# The first time it starts from START if that network is there, otherwise from zero.
+RUN ?= checkpoints/self1.pt
+START ?= checkpoints/all_sizes_9.pt
+# Minutes for the whole run, restarts included
+TOTAL ?= 600
+train-more:
+	uv run --no-sync python -u -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --tables 4096 \
+		--minutes $(TOTAL) --keep-every 120 --out $(RUN) \
+		$(if $(wildcard $(RUN)),--resume $(RUN),$(if $(wildcard $(START)),--resume $(START) --weights-only))
+
+
 MINUTES ?= 30
 train-mini:
 	uv run python -m pokerStats.learn.train --players $(or $(PLAYERS),2) --minutes $(MINUTES) --out checkpoints/mini_$(or $(PLAYERS),2)p.pt
@@ -76,7 +88,7 @@ learn-test:
 search-match:
 	uv run python -m pokerStats.learn.search --model $(or $(MODEL),checkpoints/all_sizes_9.pt) --decks $(or $(DECKS),1000)
 
-.PHONY: search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
+.PHONY: train-more search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
 
 # ----------------------------------
 #          RL TRAINING

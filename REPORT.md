@@ -1,7 +1,6 @@
 # Rebuild report — 24 Dec 2026
 
-Branch `engine-rewrite`, nothing committed. The plan this follows is
-`~/.claude/plans/32223a65-aaf1-4e02-9ab5-9a6af7ea65d0-drafts/plan-for-review.md`.
+Everything is on `main`. The current plan is `docs/PLAN.md`; section 10 has the latest results.
 
 ## Where it stands
 
@@ -156,3 +155,13 @@ part that drives a live site is not something I will build.
 - **Viewer:** every seat in its own box; 15 lines for 2-6 players, 19 for 7-9.
 
 Still to do: long Slumbot match, larger network on a GPU, search at decision time, opponent memory.
+
+### 10. Search, and a better trainer (28-29 Dec)
+- **Search works heads-up.** The agent solves the river and turn instead of trusting the network's first
+  answer. Against the same network without search (`all_sizes_9.pt`, 335.6M hands): river only +15.3 ± 4.1 BB/100
+  over 40,000 hands; turn and river +22.0 ± 7.7 over 12,000.
+- **Slumbot with search:** +13.3 ± 26.2 BB/100 over 3,999 hands. Better than the two earlier losses, but too few
+  hands to claim a win.
+- **Trainer fixed.** Exploration bonus 0.05 falling to 0.01 (it was 0.008 to 0.002), a learning rate that falls
+  tenfold, no past versions as opponents, and checkpoints that continue exactly after a restart. A 10-hour run at
+  all table sizes started on 29 Dec (`checkpoints/self1.pt`); no strength result yet.
