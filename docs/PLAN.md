@@ -25,7 +25,8 @@
 - Built and tested: antes (60,000 hands identical to PokerKit), prize money, memory of players, tournaments, flop search, and search at any table size once two players are left.
 - Search at 6 players, river only, once two are left: +10.1 ± 4.2 BB/100 against no search over 24,000 hands.
 - Flop search against turn and river search: +23.7 ± 9.1 BB/100 over 10,000 hands, about 7 s per decision.
-- Being measured: turn and river search at 6 players; 4,000 hands against Slumbot with flop search (`checkpoints/slumbot_flop.log`).
+- Turn and river search at 6 players, once two are left: +13.1 ± 4.7 BB/100 against no search over 18,000 hands.
+- Being measured: 4,000 hands against Slumbot with flop search (`checkpoints/slumbot_flop.log`).
 - The long run's lead over `all_sizes_9.pt` levelled off, then slid (+7.8, +6.5, +5.6, +3.9). The average of three of its versions scored about +8, so `scripts/average.py` now keeps a running average (`checkpoints/steady_avg.pt`).
 
 ## 1. Read the new run
