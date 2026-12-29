@@ -20,8 +20,14 @@
 - Self-play with search on; the network copies what the search chose, and the loop repeats.
 - **Pass:** each round improves the network alone and with search. If it goes in circles, switch to Pluribus's regret method.
 
-## 4. Tables of 3 to 9
-- Same network and search, with opponents that can switch style, as in Pluribus. 7 to 9 players is an experiment.
+## 4. Remove the limits
+In this order, because antes, tournaments and player memory change what the network sees: build them before the next long training, so we train once.
+- **Even strength at every size:** test 2 to 9 players separately, find the weakest sizes and give them more tables. **Pass:** at every size it beats the old network, and a network trained only to exploit it wins less than before.
+- **Antes and stack depth:** antes in the engine (checked against PokerKit), and stacks from 5 to 300 big blinds. **Pass:** beats a network that never saw antes or those depths, in those games.
+- **Tournaments:** rising blinds, unequal stacks, and prize money instead of chips as the goal. **Pass:** wins more prize money than the cash-game network in simulated tournaments.
+- **Remembering opponents:** a summary of how each player has played so far at this table, given to the network. It still learns only from copies of itself, some made looser, tighter or more aggressive. **Pass:** wins more from players with leaks than without memory, and loses nothing against strong ones.
+- **Thinking ahead with 3 to 9 players:** the same search, with opponents that can switch style, as in Pluribus. Start with hands that are down to two players after the flop, where today's solver nearly fits. **Pass:** beats the same network without search at 3, 6 and 9 players. 7 to 9 is an experiment.
+- **Other games** (Omaha, short deck): separate rules and separate training. Last, and only if you want them.
 
 ## 5. Long run on a rented machine
 - Only after 2 and 3 pass. I bring the machine, days and price, and ask first.
