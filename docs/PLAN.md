@@ -19,7 +19,7 @@
   - `steady_best` -3.2 ± 2.0; the end of that run +6.9 ± 2.9; average of three versions (`anchored_start`) -2.6 ± 1.8
   - **taught with solved hands: -16.0 ± 1.7** (23.6% of the pot)
 - **Learning from solved hands** (`pokerStats/learn/think.py`): the first trial used about 9,000 solved decisions (an earlier version of this file said 14,000). It lost matches against the same training without them (-18.7 ± 2.6 BB/100 heads-up, -15.0 ± 2.0 at 6 players), yet it is by far the hardest to beat on the river. Matches between our own networks misled us here. The test uses the solver's own bet sizes, which favours it somewhat. Second trial: more lessons, together with the anchor.
-- **The judge** (`pokerStats/learn/critic.py`, `--judge`): a value for every action and seat; lessons are less noisy in tests. First real trial: `checkpoints/trials/judge.log`.
+- **The judge** (`pokerStats/learn/critic.py`, `--judge`): a value for every action and seat. It failed its first real trial: after 190 updates lessons were as noisy as before (0.395 against 0.388) and training ran at about half speed. Most of the noise in hold'em seems to be the cards, not the choices. Off by default; worth another look on a faster computer with a bigger judge.
 - Built and tested: antes (60,000 hands identical to PokerKit), prize money, memory of players, tournaments, flop search, and search at any table size once two players are left.
 - Search at 6 players, river only, once two are left: +10.1 ± 4.2 BB/100 against no search over 24,000 hands.
 - Flop search against turn and river search: +23.7 ± 9.1 BB/100 over 10,000 hands, about 7 s per decision.
