@@ -10,7 +10,7 @@ use crate::game::{Action, Illegal, State, MAX_PLAYERS};
 use crate::sim::{deal, Rng};
 use crate::flop::{Flop as FlopCore, LeafNet as LeafCore, INPUTS, PER_HAND};
 use crate::table::{prize_payoff, prize_share, random_payouts, Memory, HABITS};
-use crate::solve::{combo_index, Menu, Solver as Core, COMBOS};
+use crate::solve::{combo_index, Menu, Solver as Core, Step, COMBOS};
 
 fn illegal(e: Illegal) -> PyErr {
     PyValueError::new_err(format!("illegal action: {e:?}"))
@@ -142,6 +142,16 @@ fn to_path(path: &[(i64, i64)]) -> PyResult<Vec<Action>> {
         .collect()
 }
 
+/// Like `to_path`, where (3, card) is the river card.
+fn to_steps(path: &[(i64, i64)]) -> PyResult<Vec<Step>> {
+    path.iter()
+        .map(|&(kind, x)| match kind {
+            3 if (0..52).contains(&x) => Ok(Step::Card(x as u8)),
+            _ => Ok(Step::Act(to_path(&[(kind, x)])?[0])),
+        })
+        .collect()
+}
+
 /// Balanced play for the rest of a heads-up hand from the turn or river, for whole ranges.
 /// `ranges` is float32 (2, 1326), one row per seat, hand (lo, hi) at hi * (hi - 1) / 2 + lo.
 /// `path` is the (kind, amount) actions already taken since `game`, as in `BatchEnv.step`.
@@ -187,10 +197,10 @@ impl Solver {
     }
 
     /// Put another player's strategy at the decision after `path`: float32 (actions, 1326), in the order
-    /// `strategy` lists the actions. `exploitability` then measures that player.
+    /// `strategy` lists the actions. `exploitability` then measures that player. (3, card) in a path deals the river.
     fn set_strategy(&mut self, path: Vec<(i64, i64)>, probs: PyReadonlyArray2<f32>) -> PyResult<()> {
         let flat: Vec<f32> = probs.as_array().iter().copied().collect();
-        self.core.set_strategy(&to_path(&path)?, &flat).map_err(PyValueError::new_err)
+        self.core.set_strategy(&to_steps(&path)?, &flat).map_err(PyValueError::new_err)
     }
 
     /// Average result in chips for every hand of both seats at the root, as float32 (2, 1326).
@@ -207,7 +217,7 @@ impl Solver {
         py: Python<'py>,
         path: Vec<(i64, i64)>,
     ) -> PyResult<Option<(usize, Vec<(i64, i64)>, Bound<'py, numpy::PyArray2<f32>>)>> {
-        Ok(self.core.strategy(&to_path(&path)?).map(|(seat, actions, probs)| {
+        Ok(self.core.strategy_at(&to_steps(&path)?).map(|(seat, actions, probs)| {
             let names: Vec<(i64, i64)> = actions
                 .iter()
                 .map(|a| match a {

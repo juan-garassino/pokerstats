@@ -43,3 +43,22 @@ def test_a_network_that_always_calls_leaks_more_than_a_solved_one():
     first = [leaks.leak(net, s) for s in spots]
     assert min(first) > 0.2                                     # value bets are always paid
     assert first == [leaks.leak(net, s) for s in spots]         # and the score has no luck in it
+
+
+def test_the_turn_test_fills_in_every_river_card():
+    """A solved turn put back in, river cards included, keeps its score."""
+    game, ranges = pokerengine.Game([600, 600], [0, 5, 10, 15, 20, 25, 30, 35, 40], 0, 50, 100), np.ones((2, 1326), dtype=np.float32)
+    for _ in range(4):
+        game.check_call()
+    solved = pokerengine.Solver(game, ranges)
+    solved.run(40)
+    copy, todo = pokerengine.Solver(game, ranges), [()]
+    while todo:
+        path = list(todo.pop())
+        found = solved.strategy(path)
+        if found:
+            copy.set_strategy(path, found[2])
+            todo += [(*path, a) for a in found[1]]
+        elif not any(k == 3 for k, _ in path):
+            todo += [(*path, (3, c)) for c in range(52) if solved.strategy([*path, (3, c)])]
+    np.testing.assert_allclose(copy.exploitability(), solved.exploitability(), rtol=1e-3)

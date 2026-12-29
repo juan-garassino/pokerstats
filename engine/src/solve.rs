@@ -56,6 +56,13 @@ enum Node {
     Act { player: usize, actions: Vec<Action>, children: Vec<Node>, regret: Vec<f32>, sum: Vec<f32> },
 }
 
+/// One step down the tree: an action, or the card dealt.
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    Act(Action),
+    Card(u8),
+}
+
 pub struct Solver {
     root: Node,
     hands: Vec<[u8; 2]>,
@@ -516,13 +523,16 @@ impl Solver {
 
     /// Replaces the average strategy at the decision after `path` (probabilities as actions x 1326, in
     /// the order `strategy` gives them), so that `exploitability` measures somebody else's play.
-    pub fn set_strategy(&mut self, path: &[Action], probs: &[f32]) -> Result<(), String> {
+    pub fn set_strategy(&mut self, path: &[Step], probs: &[f32]) -> Result<(), String> {
         let mut node = &mut self.root;
-        for a in path {
-            node = match node {
-                Node::Act { actions, children, .. } => {
+        for step in path {
+            node = match (node, step) {
+                (Node::Act { actions, children, .. }, Step::Act(a)) => {
                     let i = actions.iter().position(|b| b == a).ok_or("the path is not in the tree")?;
                     &mut children[i]
+                }
+                (Node::Chance { children }, Step::Card(c)) => {
+                    &mut children.iter_mut().find(|(card, _)| card == c).ok_or("that card cannot come")?.1
                 }
                 _ => return Err("the path is not in the tree".into()),
             };
@@ -544,10 +554,16 @@ impl Solver {
     /// Hands that cannot be held get probability zero. `None` if the path leaves the first street
     /// or the tree.
     pub fn strategy(&self, path: &[Action]) -> Option<(usize, Vec<Action>, Vec<f32>)> {
+        self.strategy_at(&path.iter().map(|&a| Step::Act(a)).collect::<Vec<_>>())
+    }
+
+    /// Like `strategy`, for any street of the tree: the path may include the river card.
+    pub fn strategy_at(&self, path: &[Step]) -> Option<(usize, Vec<Action>, Vec<f32>)> {
         let mut node = &self.root;
-        for a in path {
-            match node {
-                Node::Act { actions, children, .. } => node = &children[actions.iter().position(|b| b == a)?],
+        for step in path {
+            node = match (node, step) {
+                (Node::Act { actions, children, .. }, Step::Act(a)) => &children[actions.iter().position(|b| b == a)?],
+                (Node::Chance { children }, Step::Card(c)) => &children.iter().find(|(card, _)| card == c)?.1,
                 _ => return None,
             }
         }

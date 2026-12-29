@@ -99,7 +99,7 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   `python -m pokerStats.learn.search --model CHECKPOINT --decks 2000 [--players 6] [--first-street 3]`.
 - `leaks.py` — river leak test: what a perfect opponent wins from a network's river play on the fixed spots in
   `models/river_spots.json`, with no card luck. Judge networks by this and by matches; matches alone misled us.
-  `python -m pokerStats.learn.leaks --models A.pt B.pt`.
+  `python -m pokerStats.learn.leaks --models A.pt B.pt` (add `--street turn --count 40` for the turn and river; slow).
 - `critic.py` — the judge (`train --judge`): a value for every action and seat, for less noisy lessons.
 - `anchor.py` — stops self-play from circling: updates are pulled towards a slow average of the network (`--anchor 0.2`),
   saved beside the run as `*_avg.pt`, which is the network to keep.
