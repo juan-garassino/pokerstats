@@ -11,7 +11,9 @@
   - **exploration 0.015, same division: +10.3 ± 2.5 / +3.2 ± 1.8 / +3.6 ± 0.7** (chosen)
 - The first long run with those settings (`checkpoints/healthy.pt`) was stopped after 31 minutes: the network's play kept getting more random (entropy 0.32 to 0.64) and its lead over `all_sizes_9.pt` fell to +1.0 ± 1.1 on average, then +2.8 ± 1.1 at the last save. A 6-minute trial was too short to show this.
 - Running since 16:53 on 29 December, 10 hours: `checkpoints/steady.pt`, from the same winning trial, exploration 0.004 falling to 0.001. Watched by `scripts/referee.py` every 20 minutes (`steady_referee.log`; strongest version in `steady_best.pt`).
-- Learning from solved hands (`pokerStats/learn/think.py`) is built and tested; lessons are being collected for a trial.
+- Learning from solved hands (`pokerStats/learn/think.py`) is built and tested, but the first trial made the network worse, so it is not in the long run. With about 14,000 solved decisions, against the same training without them: -18.7 ± 2.6 BB/100 heads-up cash, -15.0 ± 2.0 at 6 players. Used on the river only it lost 10.7 ± 2.6 and 7.0 ± 1.7; before the river no clear effect.
+  - The solver's answers are stable (they move by about 7% with five times more solving), so the lessons are not noisy.
+  - The network copies them roughly and partly memorises: distance to the solver 0.51-0.61 on lessons it trained on, 0.75-0.79 on new ones. Likely cause: too few lessons. Next: collect about ten times more, then repeat the trial.
 - Built and tested: antes (60,000 hands identical to PokerKit), prize money, memory of players, tournaments, flop search, and search at any table size once two players are left.
 - Search at 6 players, river only, once two are left: +10.1 ± 4.2 BB/100 against no search over 24,000 hands.
 - Being measured: flop search against turn and river search; turn and river search at 6 players.
