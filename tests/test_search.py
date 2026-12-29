@@ -85,3 +85,25 @@ def test_small_match_runs(tmp_path):
     save(calling_net(), path)
     result = match(path, decks=20, workers=2, iterations=10, first_street=3, log=False)
     assert result["hands"] == 40 and result["searches"] > 0
+
+
+def test_replaying_a_hand_street_by_street_gives_the_same_ranges():
+    """Slumbot reveals the board as it goes, so each decision replays the hand."""
+    net = calling_net()
+    full = [50, 45, 0, 1, 20, 25, 30, 35, 40]
+    placeholder = full[:8] + [41]
+    moves = [("call", 0)] * 4                       # preflop and flop checked through
+    whole, replayed = (SearchAgent(net, 0, seed=1, iterations=6) for _ in range(2))
+    whole.new_hand([5000, 5000], full, 1, 50, 100)
+    replayed.new_hand([5000, 5000], placeholder, 1, 50, 100)
+    for agent in (whole, replayed):
+        for move in moves:
+            agent.observe(*move)
+        agent.solve()
+    whole.observe("call", 0)
+    whole.observe("call", 0)
+    replayed.new_hand([5000, 5000], full, 1, 50, 100, same_hand=True)
+    for move in moves + [("call", 0)] * 2:
+        replayed.observe(*move)
+    np.testing.assert_allclose(whole.ranges, replayed.ranges)
+    assert whole.game.street == 3 and replayed.searches == 1 and replayed.fallbacks == 0

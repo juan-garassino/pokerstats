@@ -28,6 +28,7 @@ from .net import OBS_KEYS, load, to_tensors
 
 COMBOS = np.array([(lo, hi) for hi in range(52) for lo in range(hi)], dtype=np.int64)   # solver order
 NAMES = [FOLD, CALL, RAISE]
+ROUNDS = {2: 80, 3: 200}   # solver rounds on the turn and river: about 2 s and 0.1 s on 8 quiet cores
 
 
 def combo(cards) -> int:
@@ -63,23 +64,30 @@ class SearchAgent(NetAgent):
     action never rules a hand out completely.
     """
 
-    def __init__(self, net, seat: int, device="cpu", seed=None, first_street=2, iterations=150, doubt=0.03):
+    def __init__(self, net, seat: int, device="cpu", seed=None, first_street=2, iterations=None, doubt=0.03):
         super().__init__(net, seat, device, seed)
         self.first_street, self.iterations, self.doubt = first_street, iterations, doubt
+        self.solved = {}
         self.searches, self.seconds, self.slowest, self.fallbacks = 0, 0.0, 0.0, 0
 
-    def new_hand(self, stacks, deck, button, sb, bb):
+    def new_hand(self, stacks, deck, button, sb, bb, same_hand=False):
+        """`same_hand` replays the hand in progress with more of the board known; streets already
+        solved are not solved again."""
         if len(stacks) != 2:
             raise ValueError("search is heads-up only for now")
         super().new_hand(stacks, deck, button, sb, bb)
         self.hole = deck[2 * self.seat:2 * self.seat + 2]
         self.game = pokerengine.Game(stacks, deck, button, sb, bb)
         self.ranges = np.ones((2, len(COMBOS)), dtype=np.float32)
-        self.solver = None
+        if not same_hand:
+            self.solved = {}
+        self.actions = []
         self._start_street()
 
     def _start_street(self):
         self.root, self.path = self.game.copy(), []
+        self.spot = (tuple(self.actions), tuple(self.game.board))
+        self.solver = self.solved.get(self.spot)
         for card in self.game.board:
             self.ranges[:, (COMBOS == card).any(axis=1)] = 0.0
 
@@ -105,11 +113,11 @@ class SearchAgent(NetAgent):
         else:
             self.game.raise_to(amount)
         self.path.append(action)
+        self.actions.append(action)
         if self.game.done or self.game.street == street:
             return
         if street >= self.first_street:
             self._read_street()
-        self.solver = None
         self._start_street()
 
     def _read_street(self):
@@ -128,7 +136,8 @@ class SearchAgent(NetAgent):
         if found is None:
             start = time.perf_counter()
             self.solver = pokerengine.Solver(self.root, self.ranges, path=self.path)
-            self.solver.run(self.iterations)
+            self.solver.run(self.iterations or ROUNDS[self.game.street])
+            self.solved[self.spot] = self.solver
             found = self.solver.strategy(self.path)
             took = time.perf_counter() - start
             self.searches, self.seconds, self.slowest = self.searches + 1, self.seconds + took, max(self.slowest, took)
@@ -187,7 +196,7 @@ def _work(job: tuple) -> tuple:
     return pairs, searches, seconds, slowest, fallbacks
 
 
-def match(model: str, decks=1000, workers=8, stack=100, iterations=150, first_street=2, seed=1, log=True) -> dict:
+def match(model: str, decks=1000, workers=8, stack=100, iterations=None, first_street=2, seed=1, log=True) -> dict:
     """Search against no search with the same network, `decks` decks played both ways round."""
     os.environ["RAYON_NUM_THREADS"] = "1"
     chunk = 10
@@ -214,7 +223,7 @@ def main():
     parser.add_argument("--decks", type=int, default=1000, help="each is played twice, seats swapped")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--stack", type=int, default=100, help="in big blinds")
-    parser.add_argument("--iterations", type=int, default=150)
+    parser.add_argument("--iterations", type=int, default=None, help=f"solver rounds; default {ROUNDS} by street")
     parser.add_argument("--first-street", type=int, default=2, choices=(2, 3), help="2 = turn and river, 3 = river only")
     parser.add_argument("--seed", type=int, default=1)
     opts = parser.parse_args()

@@ -1,7 +1,7 @@
 """
 Match a trained heads-up network against Slumbot over its public API (https://www.slumbot.com).
 
-    python -m pokerStats.learn.slumbot --model checkpoints/hu_night.pt --hands 2000
+    python -m pokerStats.learn.slumbot --model checkpoints/hu_night.pt --hands 2000 [--search]
 
 Slumbot plays 50/100 blinds with 200 BB stacks that reset every hand. Each response carries the
 whole action so far ("b200c/kb400..."; a bet is the total put in on that street), so every decision
@@ -17,9 +17,12 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 import pokerengine
+from pokerStats.bots import CALL, FOLD, RAISE
 from .actions import legal_bands, to_engine
+from .agent import KINDS
 from .evaluate import card, summary
 from .net import load
+from .search import SearchAgent
 from .selfplay import choose
 
 URL = "https://slumbot.com/slumbot/api/"
@@ -58,11 +61,27 @@ def parse(action: str) -> list:
     return out
 
 
-def replay(hole: list, board: list, client_pos: int, action: str):
-    """A one-table engine brought to the current point of the hand, with us in seat 0."""
+def deal(hole: list, board: list) -> list:
+    """Known cards first, then placeholders for the opponent's hand and the board still to come."""
     known = [card(c) for c in hole + board]
     spare = [c for c in range(52) if c not in known]
-    deck = known[:2] + spare[:2] + known[2:] + spare[2:2 + 5 - len(board)]
+    return known[:2] + spare[:2] + known[2:] + spare[2:2 + 5 - len(board)]
+
+
+def think(agent, r: dict, first_of_hand: bool) -> tuple:
+    """Bring a search agent (seat 0) to the current point of the hand and ask for its action."""
+    button = 0 if r["client_pos"] == 1 else 1
+    agent.new_hand([STACK, STACK], deal(r["hole_cards"], r["board"]), button, SB, BB, same_hand=not first_of_hand)
+    for kind, amount in parse(r["action"]):
+        agent.observe([FOLD, CALL, RAISE][kind], amount)
+    to_call = agent.game.to_call
+    kind, amount = agent.act()
+    return KINDS[kind], amount, to_call
+
+
+def replay(hole: list, board: list, client_pos: int, action: str):
+    """A one-table engine brought to the current point of the hand, with us in seat 0."""
+    deck = deal(hole, board)
     env = pokerengine.BatchEnv(1, 2, stack=STACK, sb=SB, bb=BB)
     button = 0 if client_pos == 1 else 1      # heads-up the button posts the small blind
     env.reset(decks=np.array([deck], dtype=np.int64), buttons=np.array([button], dtype=np.int64))
@@ -71,37 +90,41 @@ def replay(hole: list, board: list, client_pos: int, action: str):
     return env
 
 
-def play_hand(net, token, rng) -> tuple:
+def play_hand(net, token, rng, agent=None) -> tuple:
     """Returns (token, our winnings in chips)."""
     r = post("new_hand", {"token": token} if token else {})
+    first = True
     while True:
         if "error_msg" in r:
             raise RuntimeError(r["error_msg"])
         token = r.get("token") or token
         if r.get("winnings") is not None:
             return token, r["winnings"]
-        obs = replay(r["hole_cards"], r["board"], r["client_pos"], r["action"]).encode()
-        if not (obs["active"][0] and obs["seat"][0] == 0):
-            raise RuntimeError(f"local replay disagrees about whose turn it is: {r['action']!r}")
-        mask, lo, hi = legal_bands(obs)
-        action = choose(net, obs, mask, np.array([0]), "cpu", with_value=False)[0]
-        kind, amount = to_engine(action, obs, lo, hi, rng)
-        if kind[0] == 0:
-            incr = "f"
-        elif kind[0] == 1:
-            incr = "c" if obs["to_call"][0] > 0 else "k"
+        if agent:
+            kind, amount, to_call = think(agent, r, first)
+            first = False
         else:
-            incr = f"b{int(amount[0])}"
+            obs = replay(r["hole_cards"], r["board"], r["client_pos"], r["action"]).encode()
+            if not (obs["active"][0] and obs["seat"][0] == 0):
+                raise RuntimeError(f"local replay disagrees about whose turn it is: {r['action']!r}")
+            mask, lo, hi = legal_bands(obs)
+            action = choose(net, obs, mask, np.array([0]), "cpu", with_value=False)[0]
+            kind, amount = (int(x[0]) for x in to_engine(action, obs, lo, hi, rng))
+            to_call = obs["to_call"][0]
+        incr = "f" if kind == 0 else f"b{amount}" if kind == 2 else "c" if to_call > 0 else "k"
         r = post("act", {"token": token, "incr": incr})
 
 
-def session(net, hands: int, seed: int) -> tuple:
+def session(net, hands: int, seed: int, search=False) -> tuple:
     rng = np.random.default_rng(seed)
+    agent = SearchAgent(net, 0, seed=seed) if search else None
     token, results, dropped = None, [], 0
     for _ in range(hands):
         try:
-            token, won = play_hand(net, token, rng)
+            token, won = play_hand(net, token, rng, agent)
             results.append(won / BB)
+            if len(results) % 100 == 0:
+                print(f"  session {seed}: {len(results)} hands, {100 * np.mean(results):+.0f} BB/100", flush=True)
         except (RuntimeError, OSError) as error:
             dropped += 1
             token = None
@@ -116,6 +139,7 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--hands", type=int, default=1000)
     parser.add_argument("--sessions", type=int, default=2, help="parallel connections (keep this small)")
+    parser.add_argument("--search", action="store_true", help="solve the turn and river")
     parser.add_argument("--seed", type=int, default=0)
     opts = parser.parse_args()
 
@@ -126,7 +150,7 @@ def main():
     per = max(opts.hands // opts.sessions, 1)
     results, dropped, start = [], 0, time.time()
     with ThreadPoolExecutor(opts.sessions) as pool:
-        for part, lost in pool.map(lambda k: session(net, per, opts.seed + k), range(opts.sessions)):
+        for part, lost in pool.map(lambda k: session(net, per, opts.seed + k, opts.search), range(opts.sessions)):
             results += part
             dropped += lost
     if len(results) < 2:

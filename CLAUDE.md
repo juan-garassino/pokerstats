@@ -57,7 +57,8 @@ The source of truth for game rules. Exact No-Limit Hold'em for 2-9 players, inte
   between `min_raise_to` and `max_raise_to` is legal; sizing menus live in `pokerStats/sizing.py`.
 - `engine/src/solve.rs` — `Solver`: heads-up turn/river solver for whole ranges (discounted regret
   minimisation). From Python: `Solver(game, ranges, path)`, `.run(n)`, `.strategy(path)`,
-  `.exploitability()`. Checked in `engine/tests/solver.rs`, including a spot with an exact answer.
+  `.exploitability()`. Checked in `engine/tests/solver.rs`, including a spot with an exact answer;
+  `cargo run --release --bin solve_bench` prints turn solve times and accuracy.
 - `engine/tests/rules.rs` — one test per rule. `tests/engine_diff.py` replays random hands
   against PokerKit. Run both after any change to `game.rs`.
 - After editing `engine/src`, run `make engine` to rebuild it into the environment.
@@ -90,7 +91,7 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   the turn and river are solved. Heads-up only. The CLI plays it against the same network without search:
   `python -m pokerStats.learn.search --model CHECKPOINT --decks 2000 [--first-street 3]`.
 - `slumbot.py` — heads-up match against Slumbot's public API:
-  `python -m pokerStats.learn.slumbot --model CHECKPOINT --hands 2000`.
+  `python -m pokerStats.learn.slumbot --model CHECKPOINT --hands 2000 [--search]`.
 - `train.py` — CLI: `make train-mini`, or `python -m pokerStats.learn.train --players 2 --minutes 30`.
   `--players 2 3 4 5 6 7 8 9` (`make train-all`) trains one network for all table sizes; `--resume` continues
   from saved weights.
@@ -100,6 +101,8 @@ sizes with a larger network. Networks never go in git: checkpoints are gitignore
 
 Tests: `tests/test_learn.py`, `tests/test_search.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
 `pokerStats/rl/poker_env.py`, whose betting rules are wrong; do not build new work on it.
+
+The current plan, status and how to resume on another computer are in `docs/PLAN.md`; keep it up to date.
 
 ### Reference folder policy
 `reference/` is the target architecture — read-only source of truth. When modifying code in `pokerStats/`, use reference files for data types, interfaces, and patterns. Do not copy them directly — adapt their logic to the existing `pokerStats/` structure. Example: `"refactor pokerStats/detector.py to use the GameState interface from reference/pokerstars_detector.py"`

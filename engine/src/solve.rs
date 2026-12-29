@@ -38,6 +38,7 @@ pub struct Menu {
 
 /// Hands sorted by strength on one complete board, in groups of equal strength.
 struct Showdown {
+    /// Hand index and its two cards numbered among the live cards, weakest first.
     order: Vec<(u16, [u8; 2])>,
     group_end: Vec<u16>,
 }
@@ -63,11 +64,14 @@ struct Builder<'a> {
     hands: &'a [[u8; 2]],
     tables: HashMap<u8, Arc<Showdown>>,
     first_street: usize,
+    /// Board cards known at the root.
+    board_len: usize,
 }
 
 impl Builder<'_> {
     fn table(&mut self, board: &[u8; 5]) -> Arc<Showdown> {
         let hands = self.hands;
+        let live = |c: u8| c - board[..self.board_len].iter().filter(|&&b| b < c).count() as u8;
         self.tables
             .entry(board[4])
             .or_insert_with(|| {
@@ -84,7 +88,7 @@ impl Builder<'_> {
                         group_end.push(k as u16 + 1);
                     }
                 }
-                Arc::new(Showdown { order: scored.into_iter().map(|s| (s.1, hands[s.1 as usize])).collect(), group_end })
+                Arc::new(Showdown { order: scored.into_iter().map(|s| (s.1, hands[s.1 as usize].map(live))).collect(), group_end })
             })
             .clone()
     }
@@ -170,41 +174,69 @@ impl Builder<'_> {
     }
 }
 
-/// Weight of opponent hands compatible with each of ours, summed: `total` minus those sharing a card.
-fn fold_value(hands: &[[u8; 2]], opp: &[f32], scale: f32) -> Vec<f32> {
+/// Weight held by each live card, and `total` weight, for a range in triangular order: hands
+/// (0,1), (0,2), (1,2), ... over the live cards, so each second card owns one contiguous row.
+fn card_weights(opp: &[f32]) -> ([f32; 52], f32) {
     let mut card = [0f32; 52];
-    let mut total = 0f32;
-    for (h, &r) in hands.iter().zip(opp) {
-        total += r;
-        card[h[0] as usize] += r;
-        card[h[1] as usize] += r;
+    let (mut start, mut hi, mut total) = (0, 1, 0f32);
+    while start < opp.len() {
+        let row = &opp[start..start + hi];
+        let mut sum = 0f32;
+        for (c, &r) in card[..hi].iter_mut().zip(row) {
+            *c += r;
+            sum += r;
+        }
+        card[hi] += sum;
+        total += sum;
+        start += hi;
+        hi += 1;
     }
-    hands.iter().zip(opp).map(|(h, &r)| scale * (total - card[h[0] as usize] - card[h[1] as usize] + r)).collect()
+    (card, total)
 }
 
+/// Weight of opponent hands sharing no card with each of ours, times `scale`.
+fn fold_value(opp: &[f32], scale: f32) -> Vec<f32> {
+    let (card, total) = card_weights(opp);
+    let mut out = vec![0f32; opp.len()];
+    let (mut start, mut hi) = (0, 1);
+    while start < opp.len() {
+        let base = total - card[hi];
+        for ((o, &r), &c) in out[start..start + hi].iter_mut().zip(&opp[start..start + hi]).zip(&card[..hi]) {
+            *o = scale * (base - c + r);
+        }
+        start += hi;
+        hi += 1;
+    }
+    out
+}
+
+/// Weaker hands beaten minus stronger hands lost to, times `amount`. Going up in strength,
+/// that is the weight before our group plus the weight up to its end, minus all of it.
 fn showdown_value(table: &Showdown, opp: &[f32], amount: f32) -> Vec<f32> {
     let mut out = vec![0f32; opp.len()];
-    // First pass adds the weaker hands we beat, second pass subtracts the stronger ones.
-    let mut pass = |sign: f32, groups: &mut dyn Iterator<Item = (usize, usize)>| {
-        let mut card = [0f32; 52];
-        let mut total = 0f32;
-        for (a, b) in groups {
-            let group = &table.order[a..b];
-            for &(i, h) in group {
-                out[i as usize] += sign * amount * (total - card[h[0] as usize] - card[h[1] as usize]);
-            }
-            for &(i, h) in group {
-                let r = opp[i as usize];
-                total += r;
-                card[h[0] as usize] += r;
-                card[h[1] as usize] += r;
-            }
+    let (all, all_total) = card_weights(opp);
+    let mut card = [0f32; 52];
+    let mut total = 0f32;
+    let mut start = 0;
+    for &end in &table.group_end {
+        let group = &table.order[start..end as usize];
+        start = end as usize;
+        for &(i, h) in group {
+            out[i as usize] = total - card[h[0] as usize] - card[h[1] as usize];
         }
-    };
-    let ends = &table.group_end;
-    let group = |k: usize| (if k == 0 { 0 } else { ends[k - 1] as usize }, ends[k] as usize);
-    pass(1.0, &mut (0..ends.len()).map(group));
-    pass(-1.0, &mut (0..ends.len()).rev().map(group));
+        for &(i, h) in group {
+            let r = opp[i as usize];
+            total += r;
+            card[h[0] as usize] += r;
+            card[h[1] as usize] += r;
+        }
+        for &(i, h) in group {
+            let (x, y) = (h[0] as usize, h[1] as usize);
+            let after = total - card[x] - card[y];
+            let o = &mut out[i as usize];
+            *o = amount * (*o + after - (all_total - all[x] - all[y]));
+        }
+    }
     out
 }
 
@@ -257,7 +289,7 @@ fn combine_rivers(hands: &[[u8; 2]], parts: Vec<(u8, Vec<f32>)>) -> Vec<f32> {
 fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32], t: f32) -> Vec<f32> {
     let n = hands.len();
     match node {
-        Node::Fold { winner, amount } => fold_value(hands, opp, if *winner == me { *amount } else { -*amount }),
+        Node::Fold { winner, amount } => fold_value(opp, if *winner == me { *amount } else { -*amount }),
         Node::Showdown { amount, table } => showdown_value(table, opp, *amount),
         Node::Chance { children } => {
             let parts = children
@@ -305,7 +337,7 @@ fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32
 fn respond(node: &Node, hands: &[[u8; 2]], me: usize, opp: &[f32], best: bool) -> Vec<f32> {
     let n = hands.len();
     match node {
-        Node::Fold { winner, amount } => fold_value(hands, opp, if *winner == me { *amount } else { -*amount }),
+        Node::Fold { winner, amount } => fold_value(opp, if *winner == me { *amount } else { -*amount }),
         Node::Showdown { amount, table } => showdown_value(table, opp, *amount),
         Node::Chance { children } => {
             let parts = children
@@ -367,12 +399,12 @@ impl Solver {
             }
             r.iter_mut().for_each(|w| *w /= total);
         }
-        let weight = fold_value(&hands, &reach[1], 1.0);
+        let weight = fold_value(&reach[1], 1.0);
         let pairs = weight.iter().zip(&reach[0]).map(|(&a, &b)| (a * b) as f64).sum::<f64>();
         if pairs <= 1e-9 {
             return Err("the two ranges cannot be held at the same time".into());
         }
-        let mut builder = Builder { menu, hands: &hands, tables: HashMap::new(), first_street: state.street };
+        let mut builder = Builder { menu, hands: &hands, tables: HashMap::new(), first_street: state.street, board_len: board.len() };
         let root = builder.build(state.clone(), 0, path);
         Ok(Solver { root, hands, reach, pairs, iterations: 0 })
     }
