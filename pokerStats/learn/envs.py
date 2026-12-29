@@ -37,6 +37,11 @@ class MixedEnv:
         for env in self.envs:
             env.reset()
 
+    def forget(self, mask: np.ndarray):
+        """New players sit down where `mask` is true: what was seen of the old ones is dropped."""
+        for env, lo, hi in zip(self.envs, self.bounds[:-1], self.bounds[1:]):
+            env.forget(np.ascontiguousarray(mask[lo:hi]))
+
     def encode(self) -> dict:
         parts = [env.encode() for env in self.envs]
         if len(parts) == 1 and self.sizes[0] == MAX_PLAYERS:

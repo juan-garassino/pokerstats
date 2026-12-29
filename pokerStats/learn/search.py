@@ -78,14 +78,14 @@ class SearchAgent(NetAgent):
         self.solved = {}
         self.searches, self.seconds, self.slowest, self.fallbacks = 0, 0.0, 0.0, 0
 
-    def new_hand(self, stacks, deck, button, sb, bb, same_hand=False):
+    def new_hand(self, stacks, deck, button, sb, bb, ante=0, payouts=None, same_hand=False):
         """`same_hand` replays the hand in progress with more of the board known; streets already
         solved are not solved again."""
         if len(stacks) != 2:
             raise ValueError("search is heads-up only for now")
-        super().new_hand(stacks, deck, button, sb, bb)
+        super().new_hand(stacks, deck, button, sb, bb, ante, payouts)
         self.hole = deck[2 * self.seat:2 * self.seat + 2]
-        self.game = pokerengine.Game(stacks, deck, button, sb, bb)
+        self.game = pokerengine.Game(stacks, deck, button, sb, bb, ante)
         self.ranges = np.ones((2, len(COMBOS)), dtype=np.float32)
         if not same_hand:
             self.solved = {}

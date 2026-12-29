@@ -31,14 +31,17 @@ def summary(results) -> tuple:
 
 
 def versus_simple(net, opponent, players=2, tables=2048, hands_per_table=50, stack_bb=100,
-                  bb=100, device="cpu", seed=1) -> tuple:
+                  bb=100, device="cpu", seed=1, lean=None, remember=True, **formats) -> tuple:
     """The network in seat 0 of every table against `opponent` in the other seats.
 
     `opponent` is "call" (always check/call), "random" (uniform over legal actions) or another
-    network. All-in hands are scored by their average over runouts.
+    network. All-in hands are scored by their average over runouts. `lean` gives the opponents a
+    habit: what to add to their log-odds of (folding, calling, raising). `formats` go to `BatchEnv`
+    (`stack_range`, `ante_share`, `prize_share`).
     """
     rng = np.random.default_rng(seed)
-    env = pokerengine.BatchEnv(tables, players, stack=stack_bb * bb, sb=bb // 2, bb=bb, seed=seed, ev_samples=32)
+    env = pokerengine.BatchEnv(tables, players, stack=stack_bb * bb, sb=bb // 2, bb=bb, seed=seed, ev_samples=32,
+                               **formats)
     played = np.zeros(tables, dtype=np.int64)
     results = []
     while True:
@@ -48,6 +51,8 @@ def versus_simple(net, opponent, players=2, tables=2048, hands_per_table=50, sta
         played[obs["finished"]] += 1
         if (played >= hands_per_table).all():
             return summary(results)
+        if not remember:
+            env.forget()
         mask, lo, hi = legal_bands(obs)
         hero = obs["seat"] == 0
         action = np.full(tables, A_CALL, dtype=np.int64)
@@ -59,7 +64,9 @@ def versus_simple(net, opponent, players=2, tables=2048, hands_per_table=50, sta
             weights = mask[rows] / mask[rows].sum(axis=1, keepdims=True)
             action[rows] = (rng.random((len(rows), 1)) > weights.cumsum(axis=1)).sum(axis=1)
         elif len(rows) and opponent != "call":
-            action[rows] = choose(opponent, obs, mask, rows, device, with_value=False)[0]
+            action[rows] = choose(
+                opponent, obs, mask, rows, device, with_value=False,
+                lean=None if lean is None else np.tile(np.float32(lean), (len(rows), 1)))[0]
         kind, amount = to_engine(action, obs, lo, hi, rng)
         env.step(kind, amount, auto_reset=True)
 
@@ -151,11 +158,11 @@ def report(net, players=2, device="cpu", bot_hands=1000, quick=False) -> dict:
     return out
 
 
-def head_to_head(net_a, net_b, players: int, tables=2048, hands_per_table=50, device="cpu") -> tuple:
+def head_to_head(net_a, net_b, players: int, tables=2048, hands_per_table=50, device="cpu", **formats) -> tuple:
     """A against B at one table size, both ways round: one A among B's, then one B among A's.
     Returns (A's win rate as the odd one out, B's win rate as the odd one out), each a summary."""
-    a_among_b = versus_simple(net_a, net_b, players, tables, hands_per_table, device=device, seed=11)
-    b_among_a = versus_simple(net_b, net_a, players, tables, hands_per_table, device=device, seed=12)
+    a_among_b = versus_simple(net_a, net_b, players, tables, hands_per_table, device=device, seed=11, **formats)
+    b_among_a = versus_simple(net_b, net_a, players, tables, hands_per_table, device=device, seed=12, **formats)
     return a_among_b, b_among_a
 
 
@@ -167,6 +174,9 @@ def main():
     parser.add_argument("--against", default=None, help="another checkpoint for a head-to-head match")
     parser.add_argument("--players", type=int, nargs="+", default=[2], choices=range(2, 10))
     parser.add_argument("--hands-per-table", type=int, default=50)
+    parser.add_argument("--stacks", type=int, nargs=2, default=None, metavar=("LOW", "HIGH"), help="in big blinds")
+    parser.add_argument("--antes", action="store_true", help="play every hand with antes")
+    parser.add_argument("--prizes", action="store_true", help="play every hand for prize money")
     parser.add_argument("--quick", action="store_true", help="skip the slow matches against the baseline bots")
     opts = parser.parse_args()
 
@@ -177,8 +187,11 @@ def main():
         return
     other, _ = load(opts.against)
     other.eval()
+    formats = {"ante_share": float(opts.antes), "prize_share": float(opts.prizes)}
+    if opts.stacks:
+        formats["stack_range"] = (opts.stacks[0] * 100, opts.stacks[1] * 100)
     for n in sorted(set(opts.players)):
-        (a, a_err, hands), (b, b_err, _) = head_to_head(net, other, n, hands_per_table=opts.hands_per_table)
+        (a, a_err, hands), (b, b_err, _) = head_to_head(net, other, n, hands_per_table=opts.hands_per_table, **formats)
         print(f"{n} players: {opts.model} among {n - 1} x {opts.against}: {a:+.1f} BB/100 ± {a_err:.1f}; "
               f"the reverse: {b:+.1f} ± {b_err:.1f}  ({hands:,} hands each)", flush=True)
 

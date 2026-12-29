@@ -13,7 +13,7 @@ import torch.nn as nn
 
 from .actions import N_ACTIONS
 
-SEATS, SEAT_F, GLOBAL_DIM, SLOTS, HIST_VOCAB = 9, 11, 22, 12, 37   # must match engine/src/python.rs
+SEATS, SEAT_F, GLOBAL_DIM, SLOTS, HIST_VOCAB = 9, 20, 34, 12, 37   # must match engine/src/python.rs
 SEAT_DIM, HIST_LEN = SEATS * SEAT_F, 4 * SLOTS
 VALUE_SCALE = 20.0   # value output and targets are payoffs in big blinds divided by this
 OBS_KEYS = ("hole", "board", "opp_hole", "seats", "globals", "hist_code", "hist_f")
@@ -104,17 +104,20 @@ def upgrade_six_seat_state(old: dict, new: dict) -> dict:
     2-6 players exactly as before."""
     if old["table_in.weight"].shape == new["table_in.weight"].shape:
         return old
+    if old["table_in.weight"].shape[1] == 9 * 11 + 22:
+        return add_format_inputs(old, new)
     out = {k: v.clone() for k, v in old.items()}
     width = old["table_in.weight"].shape[0]
     dev = old["table_in.weight"].device
 
-    table = torch.zeros(width, SEAT_DIM + GLOBAL_DIM, device=dev)
+    table = torch.zeros(width, 9 * 11 + 22, device=dev)
+    seats = 9 * 11
     w = old["table_in.weight"]
     table[:, :66] = w[:, :66]
-    table[:, 7:66:SEAT_F] *= 8 / 5                       # seats-after-button was divided by 5, now by 8
-    table[:, SEAT_DIM:SEAT_DIM + 15] = w[:, 66:81]       # pot, call, street, player count (2-6)
-    table[:, SEAT_DIM + 18:SEAT_DIM + 20] = w[:, 81:83] * 9 / 6   # players in hand / able to act
-    table[:, SEAT_DIM + 20:SEAT_DIM + 22] = w[:, 83:85]
+    table[:, 7:66:11] *= 8 / 5                       # seats-after-button was divided by 5, now by 8
+    table[:, seats:seats + 15] = w[:, 66:81]       # pot, call, street, player count (2-6)
+    table[:, seats + 18:seats + 20] = w[:, 81:83] * 9 / 6   # players in hand / able to act
+    table[:, seats + 20:seats + 22] = w[:, 83:85]
     out["table_in.weight"] = table
 
     hist = torch.zeros(width, 4, SLOTS, 32, device=dev)
@@ -128,6 +131,19 @@ def upgrade_six_seat_state(old: dict, new: dict) -> dict:
     opp = torch.zeros_like(new["opp_in.weight"]).to(dev)
     opp[:, :old["opp_in.weight"].shape[1]] = old["opp_in.weight"]
     out["opp_in.weight"] = opp
+    return add_format_inputs(out, new)
+
+
+def add_format_inputs(old: dict, new: dict) -> dict:
+    """Fit weights saved before antes, prizes and player memory were inputs. The new inputs start
+    with zero weights, so the network plays exactly as before until it is trained on them."""
+    out = dict(old)
+    w = old["table_in.weight"]
+    table = torch.zeros(new["table_in.weight"].shape, device=w.device)
+    for seat in range(SEATS):
+        table[:, seat * SEAT_F:seat * SEAT_F + 11] = w[:, seat * 11:seat * 11 + 11]
+    table[:, SEAT_DIM:SEAT_DIM + 22] = w[:, 99:121]
+    out["table_in.weight"] = table
     return out
 
 

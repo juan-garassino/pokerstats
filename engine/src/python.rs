@@ -9,6 +9,7 @@ use pyo3::types::PyDict;
 use crate::game::{Action, Illegal, State, MAX_PLAYERS};
 use crate::sim::{deal, Rng};
 use crate::flop::{Flop as FlopCore, LeafNet as LeafCore, INPUTS, PER_HAND};
+use crate::table::{prize_payoff, prize_share, random_payouts, Memory, HABITS};
 use crate::solve::{combo_index, Menu, Solver as Core, COMBOS};
 
 fn illegal(e: Illegal) -> PyErr {
@@ -32,10 +33,10 @@ struct Game {
 #[pymethods]
 impl Game {
     #[new]
-    #[pyo3(signature = (stacks, deck, button=0, sb=1, bb=2))]
-    fn new(stacks: Vec<i64>, deck: Vec<i64>, button: usize, sb: i64, bb: i64) -> PyResult<Self> {
+    #[pyo3(signature = (stacks, deck, button=0, sb=1, bb=2, ante=0))]
+    fn new(stacks: Vec<i64>, deck: Vec<i64>, button: usize, sb: i64, bb: i64, ante: i64) -> PyResult<Self> {
         let cards: Vec<u8> = deck.iter().map(|&c| if (0..52).contains(&c) { c as u8 } else { 255 }).collect();
-        State::new(stacks.len(), sb, bb, button, &stacks, &cards)
+        State::with_ante(stacks.len(), sb, bb, ante, button, &stacks, &cards)
             .map(|s| Game { s })
             .map_err(PyValueError::new_err)
     }
@@ -302,8 +303,10 @@ impl Flop {
 /// Betting-history slots kept per street (the most recent ones if a street runs longer).
 const SLOTS: usize = 12;
 const HIST: usize = 4 * SLOTS;
-const SEAT_F: usize = 11;
-const GLOBAL_F: usize = 22;
+/// Stack, bets, position (11), prize share beyond chip share (1), habits (8).
+const SEAT_F: usize = 12 + HABITS;
+/// Pot, street, players (22), ante (2), tournament flag (1), prizes from first place down (9).
+const GLOBAL_F: usize = 25 + MAX_PLAYERS;
 const OPP: usize = MAX_PLAYERS - 1;
 
 #[derive(Clone, Copy, Default)]
@@ -348,6 +351,13 @@ struct BatchEnv {
     stack_lo: i64,
     stack_hi: i64,
     ev_samples: usize,
+    /// Share of hands with antes, and share played for prize money.
+    ante_share: f64,
+    prize_share: f64,
+    /// Prizes on tables playing for them, and each seat's share of the pool when the hand began.
+    payouts: Vec<Option<[f64; MAX_PLAYERS]>>,
+    shares: Vec<[f64; MAX_PLAYERS]>,
+    memory: Vec<Memory>,
     states: Vec<State>,
     history: Vec<History>,
     finished: Vec<bool>,
@@ -376,13 +386,51 @@ impl BatchEnv {
         out
     }
 
-    fn deal_table(&mut self, t: usize, stacks: &[i64], button: usize, deck: Option<&[u8]>) -> PyResult<()> {
+    fn chance(&mut self, p: f64) -> bool {
+        p > 0.0 && ((self.rng.next_u64() >> 11) as f64) < p * (1u64 << 53) as f64
+    }
+
+    /// Antes as played: a tenth to a fifth of the big blind each, sometimes a little more or less.
+    fn sample_ante(&mut self) -> i64 {
+        if !self.chance(self.ante_share) {
+            return 0;
+        }
+        (self.bb * (5 + self.rng.below(21) as i64) / 100).max(1)
+    }
+
+    fn sample_payouts(&mut self) -> Option<[f64; MAX_PLAYERS]> {
+        self.chance(self.prize_share).then(|| random_payouts(&mut self.rng, self.n))
+    }
+
+    /// Start a hand; what is not given is drawn at random.
+    #[allow(clippy::type_complexity)]
+    fn deal_table(
+        &mut self,
+        t: usize,
+        stacks: &[i64],
+        button: usize,
+        deck: Option<&[u8]>,
+        ante: Option<i64>,
+        payouts: Option<Option<[f64; MAX_PLAYERS]>>,
+    ) -> PyResult<()> {
+        let ante = ante.unwrap_or_else(|| self.sample_ante());
+        let payouts = payouts.unwrap_or_else(|| self.sample_payouts());
         let k = 2 * self.n + 5;
         let shuffled = deal(&mut self.rng, k);
         let cards = deck.unwrap_or(&shuffled[..k]);
-        self.states[t] = State::new(self.n, self.sb, self.bb, button, stacks, cards)
+        let state = State::with_ante(self.n, self.sb, self.bb, ante, button, stacks, cards)
             .map_err(|e| PyValueError::new_err(format!("table {t}: {e}")))?;
+        if t == self.states.len() {
+            self.states.push(state);
+        } else {
+            self.states[t] = state;
+        }
         self.history[t] = History::new();
+        self.memory[t].start_hand();
+        self.payouts[t] = payouts;
+        if let Some(p) = &payouts {
+            self.shares[t] = prize_share(stacks, stacks, p);
+        }
         Ok(())
     }
 }
@@ -392,9 +440,11 @@ impl BatchEnv {
     /// `stack` is the default stack in chips. With `stack_range=(lo, hi)` every new hand draws
     /// stacks log-uniformly in that range instead. `ev_samples > 0` scores hands that end all-in
     /// before the river by their average over runouts (exact with one or two cards to come,
-    /// that many random runouts otherwise).
+    /// that many random runouts otherwise). `ante_share` and `prize_share` are the shares of hands
+    /// dealt with antes and played for prize money.
     #[new]
-    #[pyo3(signature = (tables, players, stack=200, sb=1, bb=2, seed=0, stack_range=None, ev_samples=0))]
+    #[pyo3(signature = (tables, players, stack=200, sb=1, bb=2, seed=0, stack_range=None, ev_samples=0,
+                        ante_share=0.0, prize_share=0.0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         tables: usize,
@@ -405,6 +455,8 @@ impl BatchEnv {
         seed: u64,
         stack_range: Option<(i64, i64)>,
         ev_samples: usize,
+        ante_share: f64,
+        prize_share: f64,
     ) -> PyResult<Self> {
         if !(2..=MAX_PLAYERS).contains(&players) {
             return Err(PyValueError::new_err(format!("players must be 2..={MAX_PLAYERS}")));
@@ -420,19 +472,21 @@ impl BatchEnv {
             stack_lo,
             stack_hi,
             ev_samples,
+            ante_share,
+            prize_share,
+            payouts: vec![None; tables],
+            shares: vec![[0.0; MAX_PLAYERS]; tables],
+            memory: vec![Memory::default(); tables],
             states: Vec::with_capacity(tables),
             history: vec![History::new(); tables],
             finished: vec![false; tables],
             final_payoff: vec![[0.0; MAX_PLAYERS]; tables],
             rng: Rng::new(seed),
         };
-        for _ in 0..tables {
+        for t in 0..tables {
             let button = env.rng.below(players as u64) as usize;
             let stacks = env.sample_stacks();
-            let cards = deal(&mut env.rng, 2 * players + 5);
-            let state = State::new(players, sb, bb, button, &stacks[..players], &cards[..2 * players + 5])
-                .map_err(PyValueError::new_err)?;
-            env.states.push(state);
+            env.deal_table(t, &stacks[..players], button, None, None, None)?;
         }
         Ok(env)
     }
@@ -449,14 +503,19 @@ impl BatchEnv {
     /// Deal a new hand on every table (or those where `mask` is true); the button moves one seat
     /// unless `buttons` is given. `stacks` is int64 (tables, players); omitted means the default
     /// stack or a draw from `stack_range`. `decks` is int64 (tables, 2 * players + 5): hole cards
-    /// for seats 0..n, then the board.
-    #[pyo3(signature = (stacks=None, mask=None, decks=None, buttons=None))]
+    /// for seats 0..n, then the board. `antes` is int64 (tables,); `payouts` is float64 (tables, 9),
+    /// prizes from first place down (a row of zeros is a cash game). What players have shown is
+    /// remembered; see `forget`.
+    #[pyo3(signature = (stacks=None, mask=None, decks=None, buttons=None, antes=None, payouts=None))]
+    #[allow(clippy::too_many_arguments)]
     fn reset(
         &mut self,
         stacks: Option<PyReadonlyArray2<i64>>,
         mask: Option<PyReadonlyArray1<bool>>,
         decks: Option<PyReadonlyArray2<i64>>,
         buttons: Option<PyReadonlyArray1<i64>>,
+        antes: Option<PyReadonlyArray1<i64>>,
+        payouts: Option<PyReadonlyArray2<f64>>,
     ) -> PyResult<()> {
         let tables = self.states.len();
         let k = 2 * self.n + 5;
@@ -464,13 +523,18 @@ impl BatchEnv {
         let mask = mask.as_ref().map(|a| a.as_array());
         let decks = decks.as_ref().map(|a| a.as_array());
         let buttons = buttons.as_ref().map(|a| a.as_array());
+        let antes = antes.as_ref().map(|a| a.as_array());
+        let payouts = payouts.as_ref().map(|a| a.as_array());
         if stacks.is_some_and(|a| a.dim() != (tables, self.n))
             || mask.is_some_and(|m| m.len() != tables)
             || decks.is_some_and(|d| d.dim() != (tables, k))
             || buttons.is_some_and(|b| b.len() != tables)
+            || antes.is_some_and(|a| a.len() != tables)
+            || payouts.is_some_and(|p| p.dim() != (tables, MAX_PLAYERS))
         {
             return Err(PyValueError::new_err(
-                "expected stacks (tables, players), mask (tables,), decks (tables, 2*players+5), buttons (tables,)",
+                "expected stacks (tables, players), mask (tables,), decks (tables, 2*players+5), buttons (tables,), \
+                 antes (tables,), payouts (tables, 9)",
             ));
         }
         for t in 0..tables {
@@ -491,8 +555,36 @@ impl BatchEnv {
             let deck: Option<Vec<u8>> = decks.map(|d| {
                 (0..k).map(|c| if (0..52).contains(&d[[t, c]]) { d[[t, c]] as u8 } else { 255 }).collect()
             });
-            self.deal_table(t, &row[..self.n], button, deck.as_deref())?;
+            let prizes = match payouts {
+                Some(p) => {
+                    let row: [f64; MAX_PLAYERS] = std::array::from_fn(|k| p[[t, k]]);
+                    if row.iter().any(|x| !x.is_finite() || *x < 0.0) || row[self.n..].iter().any(|x| *x > 0.0) {
+                        return Err(PyValueError::new_err(format!("table {t}: prizes must be zero or more, one per player")));
+                    }
+                    // What last place gets, everybody gets.
+                    let floor = row[self.n - 1];
+                    let sum: f64 = row[..self.n].iter().map(|x| x - floor).sum();
+                    Some((sum > 0.0).then(|| std::array::from_fn(|k| if k < self.n { (row[k] - floor) / sum } else { 0.0 })))
+                }
+                None => None,
+            };
+            self.deal_table(t, &row[..self.n], button, deck.as_deref(), antes.map(|a| a[t]), prizes)?;
             self.finished[t] = false;
+        }
+        Ok(())
+    }
+
+    /// New players sit down: forget what was seen at every table (or where `mask` is true).
+    #[pyo3(signature = (mask=None))]
+    fn forget(&mut self, mask: Option<PyReadonlyArray1<bool>>) -> PyResult<()> {
+        let mask = mask.as_ref().map(|a| a.as_array());
+        if mask.is_some_and(|m| m.len() != self.states.len()) {
+            return Err(PyValueError::new_err("mask must have one entry per table"));
+        }
+        for (t, memory) in self.memory.iter_mut().enumerate() {
+            if mask.is_none_or(|m| m[t]) {
+                memory.seats = Default::default();
+            }
         }
         Ok(())
     }
@@ -557,23 +649,28 @@ impl BatchEnv {
                 }
             };
             self.history[t].push(street, token);
+            self.memory[t].action(&self.states[t], token.kind, token.fraction);
             self.states[t].apply(action).map_err(illegal)?;
             if self.states[t].done {
                 let payoff = self.states[t].payoff;
-                let ev = if self.ev_samples > 0 {
+                self.memory[t].finish_hand(&self.states[t]);
+                let prizes = self.payouts[t];
+                let ev = if let Some(p) = &prizes {
+                    prize_payoff(&self.states[t], &self.shares[t], p, &mut self.rng, self.ev_samples)
+                } else if self.ev_samples > 0 {
                     self.states[t].expected_payoff_sampled(&mut self.rng, self.ev_samples)
                 } else {
                     [0.0; MAX_PLAYERS]
                 };
                 for j in 0..self.n {
-                    let chips = if self.ev_samples > 0 { ev[j] } else { payoff[j] as f64 };
+                    let chips = if self.ev_samples > 0 || prizes.is_some() { ev[j] } else { payoff[j] as f64 };
                     self.final_payoff[t][j] = (chips / self.bb as f64) as f32;
                 }
                 self.finished[t] = true;
                 if auto_reset {
                     let stacks = self.sample_stacks();
                     let button = (self.states[t].button + 1) % self.n;
-                    self.deal_table(t, &stacks[..self.n], button, None)?;
+                    self.deal_table(t, &stacks[..self.n], button, None, None, None)?;
                 }
             }
         }
@@ -586,13 +683,15 @@ impl BatchEnv {
     /// - `active` (T,) bool: a decision is pending. `seat` (T,): absolute seat to act.
     /// - `hole` (T, 2), `board` (T, 5): cards 0..52, -1 for board cards not dealt.
     /// - `opp_hole` (T, 8, 2): the other seats' cards, for a training-only value estimate.
-    /// - `seats` (T, 9, 11) float32, `globals` (T, 22) float32: stacks, bets, positions, pot.
+    /// - `seats` (T, 9, 20) float32: stacks, bets, position, prize share, what the player has shown so far.
+    /// - `globals` (T, 34) float32: pot, street, players, ante, prizes.
     /// - `hist_code` (T, 48) uint8, `hist_f` (T, 48, 3) float32: 12 action slots per street;
     ///   code 0 is empty, else 1 + 4 * relative seat + kind (fold, check, call, raise);
     ///   floats are raise size as a pot fraction, chips added, all-in flag.
     /// - `can_fold`, `can_raise`, `to_call`, `cur_bet`, `pot`, `min_raise_to`, `max_raise_to`.
     /// - `finished` (T,) bool and `final_payoff` (T, players) float32 in big blinds: hands that
-    ///   ended since the last call (reported once).
+    ///   ended since the last call (reported once). Where prizes are at stake it is prize money,
+    ///   scaled so that winner-takes-all equals chips.
     fn encode<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let (tables, n) = (self.states.len(), self.n);
         let bb = self.bb as f32;
@@ -640,6 +739,7 @@ impl BatchEnv {
             min_to[t] = legal.min_raise_to;
             max_to[t] = legal.max_raise_to;
 
+            let chips = (0..n).map(|j| s.stack[j] + s.total[j]).sum::<i64>() as f32;
             let (sb_seat, bb_seat) = (s.sb_seat(), s.bb_seat());
             let mut live = 0;
             let mut can_act = 0;
@@ -667,6 +767,10 @@ impl BatchEnv {
                 f[8] = (j == s.button) as u8 as f32;
                 f[9] = (j == sb_seat) as u8 as f32;
                 f[10] = (j == bb_seat) as u8 as f32;
+                if self.payouts[t].is_some() {
+                    f[11] = self.shares[t][j] as f32 - (s.stack[j] + s.total[j]) as f32 / chips;
+                }
+                f[12..].copy_from_slice(&self.memory[t].seats[j].view());
             }
             let owed = (s.cur_bet - s.bet[hero]).max(0);
             let g = &mut globals[t * GLOBAL_F..][..GLOBAL_F];
@@ -686,6 +790,14 @@ impl BatchEnv {
                 .count() as f32
                 / 5.0;
             g[21] = ln(effective);
+            g[22] = s.ante as f32 / bb;
+            g[23] = ln(s.ante * n as i64);
+            if let Some(prizes) = &self.payouts[t] {
+                g[24] = 1.0;
+                for (g, &p) in g[25..].iter_mut().zip(prizes) {
+                    *g = p as f32;
+                }
+            }
 
             let h = &self.history[t];
             for street in 0..4 {
@@ -826,6 +938,16 @@ impl BatchEnv {
     }
 }
 
+/// Each player's expected share of the prizes for the chips they hold (independent chip model).
+#[pyfunction]
+fn prize_shares(stacks: Vec<i64>, payouts: Vec<f64>) -> PyResult<Vec<f64>> {
+    if stacks.is_empty() || stacks.len() > MAX_PLAYERS || payouts.len() > stacks.len() || stacks.iter().any(|&s| s < 0) {
+        return Err(PyValueError::new_err("give up to 9 stacks of zero or more, and at most one prize per player"));
+    }
+    let prizes = std::array::from_fn(|k| payouts.get(k).copied().unwrap_or(0.0));
+    Ok(prize_share(&stacks, &stacks, &prizes)[..stacks.len()].to_vec())
+}
+
 /// Play random hands on one core; returns (actions taken, seconds).
 #[pyfunction]
 #[pyo3(signature = (hands, players=2, stack=200, sb=1, bb=2, seed=0))]
@@ -848,6 +970,7 @@ fn pokerengine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<LeafNet>()?;
     m.add_class::<Flop>()?;
     m.add_function(wrap_pyfunction!(random_playouts, m)?)?;
+    m.add_function(wrap_pyfunction!(prize_shares, m)?)?;
     m.add("MAX_PLAYERS", MAX_PLAYERS)?;
     Ok(())
 }

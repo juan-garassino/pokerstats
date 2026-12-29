@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .evaluate import report
 from .net import load, save
-from .selfplay import Config, Trainer
+from .selfplay import INPUTS, Config, Trainer
 
 
 def main():
@@ -39,6 +39,8 @@ def main():
                         help="with --resume: keep the weights but start the schedule again")
     parser.add_argument("--keep-every", type=float, default=0.0, metavar="MINUTES",
                         help="also keep a dated copy of the network this often")
+    parser.add_argument("--all-formats", action="store_true",
+                        help="antes, 5-300 BB stacks, prize money and opponents with habits")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--eval-every", type=int, default=0, help="quick check every N updates (0 = only at the end)")
@@ -53,6 +55,8 @@ def main():
     mix = dict(zip(players, opts.mix)) if opts.mix else None
     cfg = Config(players=players[0] if len(players) == 1 else players, mix=mix, tables=opts.tables, steps=opts.steps, width=opts.width,
                  blocks=opts.blocks, lr=opts.lr, lr_final=opts.lr_final, entropy=opts.entropy, entropy_final=opts.entropy_final, pool_fraction=opts.pool, station_fraction=opts.station, device=opts.device, seed=opts.seed)
+    if opts.all_formats:
+        cfg.stack_bb, cfg.ante_share, cfg.prize_share, cfg.style_share = (5, 300), 0.5, 0.35, 0.4
     if opts.resume:
         saved, extra = load(opts.resume)
         cfg.seed += extra.get("updates", 0)   # new deals, not the ones already played
@@ -61,7 +65,8 @@ def main():
     if opts.resume:
         trainer.net.load_state_dict(saved.state_dict())
         trainer.hands = extra.get("hands", 0)
-        if "trainer" in extra and not opts.weights_only:
+        fits = extra.get("trainer", {}).get("inputs") == INPUTS
+        if fits and not opts.weights_only:
             trainer.restore(extra["trainer"])
             print(f"continuing at update {trainer.updates}, {trainer.minutes:.0f} minutes in")
     params = sum(p.numel() for p in trainer.net.parameters())

@@ -7,7 +7,7 @@ torch = pytest.importorskip("torch")
 
 from pokerStats.learn.actions import ALL_IN, CALL, FOLD, MIN_RAISE, N_ACTIONS, legal_bands, to_engine
 from pokerStats.learn.evaluate import probe, versus_simple
-from pokerStats.learn.net import PokerNet, load, save, to_tensors
+from pokerStats.learn.net import SEAT_DIM, SEAT_F, PokerNet, load, save, to_tensors
 from pokerStats.learn.selfplay import Config, Trainer
 
 
@@ -93,7 +93,7 @@ def test_rollout_gives_every_decision_its_hand_result(players):
 
 
 def test_update_changes_the_policy_and_pool_fills():
-    trainer = small_trainer(snapshot_every=1)
+    trainer = small_trainer(snapshot_every=1, pool_fraction=0.2)
     before = [p.detach().clone() for p in trainer.net.parameters()]
     trainer.train(updates=2, log_every=100)
     assert any(not torch.equal(a, b) for a, b in zip(before, trainer.net.parameters()))
@@ -154,7 +154,7 @@ def test_six_seat_checkpoints_still_load():
     old["opp_in.weight"] = torch.randn(32, 5 * 64)
     up = upgrade_six_seat_state(old, new)
     PokerNet(width=64, blocks=1).load_state_dict(up)
-    assert (up["table_in.weight"][:, 66:99] == 0).all()          # seats 7-9 start silent
+    assert (up["table_in.weight"][:, 6 * SEAT_F:SEAT_DIM] == 0).all()          # seats 7-9 start silent
     assert (up["opp_in.weight"][:, 5 * 64:] == 0).all()
     assert torch.equal(up["table_in.weight"][:, 0], old["table_in.weight"][:, 0])
     assert upgrade_six_seat_state(new, new) is new

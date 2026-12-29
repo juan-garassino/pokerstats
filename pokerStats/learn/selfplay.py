@@ -16,7 +16,9 @@ import torch
 
 from .actions import legal_bands, to_engine
 from .envs import MAX_PLAYERS, MixedEnv, split_tables
-from .net import OBS_KEYS, VALUE_SCALE, PokerNet, pick_device, to_tensors
+from .net import GLOBAL_DIM, OBS_KEYS, SEAT_DIM, VALUE_SCALE, PokerNet, pick_device, to_tensors
+
+INPUTS = SEAT_DIM + GLOBAL_DIM   # saved with a run: its optimiser only fits a network with the same inputs
 
 
 @dataclass
@@ -27,6 +29,10 @@ class Config:
     steps: int = 32              # steps per rollout before the remaining hands are played out
     bb: int = 100                # chips per big blind (small blind is half)
     stack_bb: tuple = (20, 200)  # stack depths are drawn log-uniformly in this range
+    ante_share: float = 0.0      # share of hands with antes
+    prize_share: float = 0.0     # share of hands played for prize money, as in a tournament
+    style_share: float = 0.0     # share of tables where some seats are copies of the current network with a habit
+    session: int = 25            # rollouts before new players sit down at a table, on average
     ev_samples: int = 32         # runouts averaged when a hand ends all-in early
     width: int = 256
     blocks: int = 2
@@ -49,9 +55,13 @@ class Config:
 
 
 @torch.no_grad()
-def choose(net: PokerNet, obs: dict, mask: np.ndarray, rows: np.ndarray, device, with_value=True) -> tuple:
-    """Sample one action per selected table. Returns (action, log-prob, value) as NumPy arrays."""
+def choose(net: PokerNet, obs: dict, mask: np.ndarray, rows: np.ndarray, device, with_value=True, lean=None) -> tuple:
+    """Sample one action per selected table. Returns (action, log-prob, value) as NumPy arrays.
+    `lean` (rows, 3) is added to the log-odds of folding, calling and raising."""
     logp, value = net(to_tensors(obs, device, rows), torch.from_numpy(mask[rows]).to(device), with_value)
+    if lean is not None:
+        extra = torch.from_numpy(lean).to(logp)[:, [0, 1] + [2] * (logp.shape[1] - 2)]
+        logp = torch.log_softmax(logp + extra, dim=-1)
     action = torch.multinomial(logp.exp().cpu(), 1).squeeze(1)
     chosen = logp.cpu().gather(1, action.unsqueeze(1)).squeeze(1)
     return action.numpy(), chosen.numpy(), (value.cpu().numpy() if with_value else None)
@@ -68,7 +78,10 @@ class Trainer:
         self.table_counts = split_tables(cfg.tables, cfg.players, cfg.mix)
         self.env = MixedEnv(
             self.table_counts, seed=cfg.seed, sb=cfg.bb // 2, bb=cfg.bb,
-            stack_range=(cfg.stack_bb[0] * cfg.bb, cfg.stack_bb[1] * cfg.bb), ev_samples=cfg.ev_samples)
+            stack_range=(cfg.stack_bb[0] * cfg.bb, cfg.stack_bb[1] * cfg.bb), ev_samples=cfg.ev_samples,
+            ante_share=cfg.ante_share, prize_share=cfg.prize_share)
+        self.lean = np.zeros((cfg.tables, MAX_PLAYERS, 3), dtype=np.float32)   # each seat's habit
+        self._new_players(np.ones(cfg.tables, dtype=bool))
         self.pool: list = []
         self.target = None           # a frozen network to exploit: every table is one learner seat against it
         self.entropy = cfg.entropy
@@ -79,7 +92,7 @@ class Trainer:
 
     def state(self) -> dict:
         """Everything besides the weights that a restart needs to carry on where it stopped."""
-        return {"opt": self.opt.state_dict(), "pool": [p.state_dict() for p in self.pool],
+        return {"inputs": INPUTS, "opt": self.opt.state_dict(), "pool": [p.state_dict() for p in self.pool],
                 "updates": self.updates, "hands": self.hands, "decisions": self.decisions,
                 "minutes": self.minutes, "rng": self.rng.bit_generator.state, "torch_rng": torch.get_rng_state()}
 
@@ -100,12 +113,26 @@ class Trainer:
             p.requires_grad_(False)
         return frozen
 
+    def _new_players(self, tables: np.ndarray):
+        """Fresh players at these tables. At a `style_share` of them, about half the seats fold, call or
+        raise more (or less) than they should; the network can learn to notice and use it."""
+        self.env.forget(tables)
+        T, rng = self.cfg.tables, self.rng
+        habit = rng.integers(3, size=(T, MAX_PLAYERS))
+        size = rng.uniform(0.5, 2.5, (T, MAX_PLAYERS)) * np.where(rng.random((T, MAX_PLAYERS)) < 0.75, 1, -1)
+        has = (rng.random(T) < self.cfg.style_share)[:, None] & (rng.random((T, MAX_PLAYERS)) < 0.5)
+        has[np.arange(T), (rng.random(T) * self.env.players_of).astype(np.int64)] = False   # one plays normally
+        lean = np.zeros_like(self.lean)
+        np.put_along_axis(lean, habit[..., None], (size * has)[..., None].astype(np.float32), axis=2)
+        self.lean[tables] = lean[tables]
+
     # ── rollout ───────────────────────────────────────────────────────────
     def rollout(self) -> dict:
         cfg, env = self.cfg, self.env
         T, n = cfg.tables, MAX_PLAYERS
         cols = np.arange(T)
 
+        self._new_players(self.rng.random(T) < 1 / cfg.session)
         # On pool tables one random seat is the learner and the rest are a past version.
         learner_seat = np.ones((T, n), dtype=bool)
         # On station tables the other seats always check/call.
@@ -122,6 +149,10 @@ class Trainer:
         learner_seat[mixed] = False
         random_seat = (self.rng.random(T) * env.players_of).astype(np.int64)
         learner_seat[mixed, random_seat[mixed]] = True
+
+        # Seats with a habit play the current network too, but only normal play is learned from.
+        styled = (self.lean != 0).any(axis=2) & ~mixed[:, None]
+        learner_seat &= ~styled
 
         env.reset()
         env.encode()  # clears results left over from the previous rollout
@@ -157,7 +188,12 @@ class Trainer:
             rows = np.nonzero(ours)[0]
             if len(rows):
                 action[rows], logp[rows], value[rows] = choose(self.net, obs, mask, rows, self.device)
-            rows_opp = np.nonzero(theirs & ~station)[0]   # station seats keep the default: call
+            leaning = theirs & styled[cols, seat]
+            rows_lean = np.nonzero(leaning)[0]
+            if len(rows_lean):
+                action[rows_lean], _, _ = choose(self.net, obs, mask, rows_lean, self.device, with_value=False,
+                                                 lean=self.lean[rows_lean, seat[rows_lean]])
+            rows_opp = np.nonzero(theirs & ~station & ~leaning)[0]   # station seats keep the default: call
             if len(rows_opp):
                 action[rows_opp], _, _ = choose(opponent, obs, mask, rows_opp, self.device, with_value=False)
 
@@ -237,7 +273,7 @@ class Trainer:
                 stats["n"] += 1
 
         self.updates += 1
-        if self.target is None and self.updates % cfg.snapshot_every == 0:
+        if self.target is None and cfg.pool_fraction > 0 and self.updates % cfg.snapshot_every == 0:
             self.pool.append(self._frozen())
             self.pool = self.pool[-cfg.pool_size:]
         n = max(stats.pop("n"), 1)

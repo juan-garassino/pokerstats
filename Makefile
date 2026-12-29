@@ -64,7 +64,7 @@ START ?= models/all_sizes_9.pt
 # Minutes for the whole run, restarts included
 TOTAL ?= 600
 train-more:
-	uv run --no-sync python -u -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --tables 4096 \
+	uv run --no-sync python -u -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --tables 4096 --all-formats \
 		--minutes $(TOTAL) --keep-every 120 --out $(RUN) \
 		$(if $(wildcard $(RUN)),--resume $(RUN),$(if $(wildcard $(START)),--resume $(START) --weights-only))
 
