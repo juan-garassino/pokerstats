@@ -7,7 +7,7 @@ use pokerengine::flop::{Flop, LeafNet, INPUTS};
 use pokerengine::game::{Action, State};
 use pokerengine::parse_card;
 use pokerengine::sim::{deal, Rng};
-use pokerengine::solve::{combo_index, Menu, Solver, COMBOS};
+use pokerengine::solve::{combo_index, Menu, Solver, Step, COMBOS};
 
 fn cards(s: &str) -> Vec<u8> {
     s.split_whitespace().map(|c| parse_card(c).unwrap()).collect()
@@ -77,6 +77,13 @@ fn river_bluffing_matches_the_exact_solution() {
     assert_eq!((seat, &actions[..]), (0, &[Action::Fold, Action::CheckCall][..]));
     let call = (p[COMBOS + index("Qc Kc")] + p[COMBOS + index("Ks Qs")]) / 2.0;
     assert!((call - 0.5).abs() < 0.02, "calls {call}");
+    // The catcher is indifferent, a value bet gains 50 chips and a bluff costs nothing.
+    let worth = solver.action_values(&[Step::Act(Action::RaiseTo(100))]).unwrap();
+    let k = index("Qc Kc");
+    assert!((worth[k] + 50.0).abs() < 0.1 && (worth[COMBOS + k] + 50.0).abs() < 3.0, "{} {}", worth[k], worth[COMBOS + k]);
+    let worth = solver.action_values(&[]).unwrap();
+    let gain = |h: &str| worth[COMBOS + index(h)] - worth[index(h)];
+    assert!((gain(nuts[0]) - 50.0).abs() < 3.0 && gain(air[0]).abs() < 3.0, "{} {}", gain(nuts[0]), gain(air[0]));
     // Bettor wins the 100 pot 3/4 of the time and the catcher 1/4: +25 against -25 from 50 each.
     assert!((solver.value() + 25.0).abs() < 0.5, "value {}", solver.value());
     assert!(solver.exploitability() < 0.5, "exploitability {}", solver.exploitability());

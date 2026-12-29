@@ -43,6 +43,11 @@ def main():
     parser.add_argument("--thoughts", default=None, metavar="FOLDER",
                         help="also learn from solved decisions in this folder (pokerStats.learn.think)")
     parser.add_argument("--thought-coef", type=float, default=0.5)
+    parser.add_argument("--cost-coef", type=float, default=0.0,
+                        help="weight of what the network's play gives up in solved spots, in pots (try 1)")
+    parser.add_argument("--reward-share", type=float, default=1.0,
+                        help="weight of won and lost chips on the streets that solved hands teach (1 = as everywhere else)")
+    parser.add_argument("--taught-street", type=int, default=2, choices=(1, 2, 3), help="first street solved hands teach")
     parser.add_argument("--judge", action="store_true", help="value every action for every seat, for less noisy lessons")
     parser.add_argument("--anchor", type=float, default=0.0,
                         help="pull towards a slow average of itself, which stops self-play from circling (try 0.2)")
@@ -65,7 +70,7 @@ def main():
         parser.error("--mix needs one number per table size")
     mix = dict(zip(players, opts.mix)) if opts.mix else None
     cfg = Config(players=players[0] if len(players) == 1 else players, mix=mix, tables=opts.tables, steps=opts.steps, width=opts.width,
-                 blocks=opts.blocks, lr=opts.lr, lr_final=opts.lr_final, entropy=opts.entropy, pot_scale=opts.pot_scale, judge=opts.judge, anchor=opts.anchor, anchor_decay=opts.anchor_decay, clip=opts.clip, thought_coef=opts.thought_coef, entropy_final=opts.entropy_final, pool_fraction=opts.pool, station_fraction=opts.station, device=opts.device, seed=opts.seed)
+                 blocks=opts.blocks, lr=opts.lr, lr_final=opts.lr_final, entropy=opts.entropy, pot_scale=opts.pot_scale, judge=opts.judge, anchor=opts.anchor, anchor_decay=opts.anchor_decay, clip=opts.clip, thought_coef=opts.thought_coef, cost_coef=opts.cost_coef, reward_share=opts.reward_share, taught_street=opts.taught_street, entropy_final=opts.entropy_final, pool_fraction=opts.pool, station_fraction=opts.station, device=opts.device, seed=opts.seed)
     if opts.all_formats:
         cfg.stack_bb, cfg.ante_share, cfg.prize_share, cfg.style_share = (5, 300), 0.5, 0.35, 0.4
     if opts.resume:

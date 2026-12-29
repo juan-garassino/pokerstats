@@ -22,6 +22,7 @@ import torch
 from .actions import N_ACTIONS, legal_bands
 from .envs import DEFAULT_MIX
 from .net import OBS_KEYS, load
+from .leaks import to_menu
 from .search import COMBOS, SearchAgent, _leaf, band_of
 
 HANDS = 48          # hands kept per decision
@@ -44,6 +45,11 @@ def lessons(agent: SearchAgent, rng) -> dict:
         if seat == agent.game.to_act:
             reach = reach * chances[options.index(action)]
     reach *= probs.sum(axis=0) > 0.5
+    # What each of the 14 actions gives up against the best one, in pots. Sizes the solver was not
+    # offered count as the nearest one that it was.
+    worth = agent.solver.action_values(agent.path)
+    nearest = to_menu(np.eye(N_ACTIONS, dtype=np.float32) * mask[0], actions, obs)
+    cost = (worth.max(axis=0) - worth).T @ nearest / agent.root.pot
     # Mostly likely hands, some of the others, so the network has an answer for every hand.
     reach = 0.8 * reach / max(reach.sum(), 1e-30) + 0.2 * (probs.sum(axis=0) > 0.5) / max((probs.sum(axis=0) > 0.5).sum(), 1)
     rows = rng.choice(len(COMBOS), HANDS, p=reach / reach.sum())
@@ -52,6 +58,7 @@ def lessons(agent: SearchAgent, rng) -> dict:
     out["mask"] = mask[:1]
     out["hole"] = COMBOS[rows][None].astype(np.int8)
     out["target"] = (target[rows] / target[rows].sum(axis=1, keepdims=True))[None].astype(np.float16)
+    out["cost"] = np.minimum(cost[rows], 20)[None].astype(np.float16)
     return out
 
 
@@ -125,7 +132,8 @@ class Thoughts:
         new = [p for p in sorted(self.folder.glob("*.npz"), key=lambda p: p.stat().st_mtime) if p not in self.parts]
         for path in new:
             with np.load(path) as file:
-                self.parts[path] = {k: file[k] for k in file.files}
+                part = self.parts[path] = {k: file[k] for k in file.files}
+            part.setdefault("cost", np.zeros_like(part["target"]))      # files from before costs were kept
         if new:
             # Newest first until there are enough; older files are emptied but remembered as read.
             room = self.keep
@@ -139,9 +147,9 @@ class Thoughts:
     def batch(self, size: int, device) -> dict:
         rows = self.rng.integers(len(self.data["target"]), size=size)
         hands = self.rng.integers(self.data["target"].shape[1], size=size)
-        out = {k: torch.from_numpy(v[rows, hands] if k in ("hole", "target") else v[rows]).to(device)
+        out = {k: torch.from_numpy(v[rows, hands] if k in ("hole", "target", "cost") else v[rows]).to(device)
                for k, v in self.data.items()}
-        out["target"] = out["target"].float()
+        out["target"], out["cost"] = out["target"].float(), out["cost"].float()
         out["target"] = out["target"] / out["target"].sum(dim=1, keepdim=True)
         for key in ("hole", "board", "hist_code"):
             out[key] = out[key].long()
@@ -149,11 +157,13 @@ class Thoughts:
         return out
 
 
-def distance(net, batch: dict) -> torch.Tensor:
-    """How far the network's play is from the solver's (KL divergence, in nats)."""
+def distance(net, batch: dict) -> tuple:
+    """How far the network's play is from the solver's (KL divergence, in nats), and what its play
+    gives up in these spots, in pots."""
     logp, _ = net(batch, batch["mask"], with_value=False)
     target = batch["target"]
-    return (target * (target.clamp(min=1e-8).log() - logp.clamp(min=-30))).sum(dim=1).mean()
+    gap = (target * (target.clamp(min=1e-8).log() - logp.clamp(min=-30))).sum(dim=1).mean()
+    return gap, (logp.exp() * batch["cost"]).sum(dim=1).mean()
 
 
 def main():

@@ -521,6 +521,42 @@ impl Solver {
         out
     }
 
+    /// What each action is worth in chips to each hand of the player to act after `path`, as actions x 1326,
+    /// both sides playing the average strategy from there on. Only differences between actions of one hand
+    /// have a meaning. Hands that cannot be held, or never against this opponent, get zero.
+    pub fn action_values(&self, path: &[Step]) -> Option<Vec<f32>> {
+        let n = self.hands.len();
+        let (mut node, mut reach) = (&self.root, self.reach.clone());
+        for step in path {
+            node = match (node, step) {
+                (Node::Act { player, actions, children, sum, .. }, Step::Act(a)) => {
+                    let i = actions.iter().position(|b| b == a)?;
+                    reach[*player] = times(&reach[*player], &normalised(sum, n)[i * n..(i + 1) * n]);
+                    &children[i]
+                }
+                (Node::Chance { children }, Step::Card(c)) => {
+                    reach = reach.map(|r| without_card(&self.hands, &r, *c));
+                    &children.iter().find(|(card, _)| card == c)?.1
+                }
+                _ => return None,
+            }
+        }
+        let Node::Act { player, children, sum, .. } = node else { return None };
+        let (mine, opp) = (&reach[*player], &reach[1 - *player]);
+        let (strategy, weight) = (normalised(sum, n), fold_value(opp, 1.0));
+        let floor = 1e-6 * opp.iter().sum::<f32>();
+        let mut out = vec![0f32; children.len() * COMBOS];
+        for (a, (child, s)) in children.iter().zip(strategy.chunks_exact(n)).enumerate() {
+            let v = respond(child, &self.hands, *player, &times(mine, s), opp, false);
+            for (k, h) in self.hands.iter().enumerate() {
+                if weight[k] > floor {
+                    out[a * COMBOS + combo_index(h[0], h[1])] = v[k] / weight[k];
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// Replaces the average strategy at the decision after `path` (probabilities as actions x 1326, in
     /// the order `strategy` gives them), so that `exploitability` measures somebody else's play.
     pub fn set_strategy(&mut self, path: &[Step], probs: &[f32]) -> Result<(), String> {

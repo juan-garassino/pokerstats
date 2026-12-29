@@ -54,6 +54,9 @@ class Config:
     anchor: float = 0.0          # pull towards a slow average of itself, so self-play does not circle
     anchor_decay: float = 0.997  # per update; 0.997 averages about the last 330 updates
     thought_coef: float = 0.5    # weight of copying the solver, when there are solved decisions
+    cost_coef: float = 0.0       # weight of what the network's play gives up in solved spots, in pots
+    reward_share: float = 1.0    # weight of won and lost chips where solved hands teach: two players left, from `taught_street` on
+    taught_street: int = 2
     pot_scale: float = 0.0       # divide each decision's advantage by pot ** this, so small pots count too
     pool_fraction: float = 0.0   # optional share of tables against a past version (0 = only its current self)
     station_fraction: float = 0.0   # optional share of tables against a player who always check/calls
@@ -61,6 +64,14 @@ class Config:
     snapshot_every: int = 20     # updates between snapshots added to the pool
     seed: int = 0
     device: str = "auto"
+
+
+def taught(batch: dict, first_street: int) -> torch.Tensor:
+    """Decisions that solved hands also teach: two players left, on `first_street` or
+    later. Hands for prize money are not solved, so they do not count."""
+    here = batch["seats"][:, :, 0] > 0
+    left = (here & (batch["seats"][:, :, 5] == 0)).sum(dim=1)
+    return (left == 2) & (batch["globals"][:, 24] == 0) & ((batch["board"] >= 0).sum(dim=1) >= first_street + 2)
 
 
 @torch.no_grad()
@@ -338,7 +349,7 @@ class Trainer:
         judge_error = self._teach_judge(lesson) if lesson else 0.0
         if lesson and self.judged <= cfg.judge_first:        # play waits until the judge knows something
             self.updates += 1
-            return {"policy": 0.0, "value": judge_error, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0,
+            return {"policy": 0.0, "value": judge_error, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "cost": 0.0,
                     "pull": 0.0, "explained": 0.0, "noise": noise}
         # The rollout stays in main memory; only one minibatch at a time goes to the GPU.
         data = to_tensors(batch, "cpu")
@@ -348,7 +359,7 @@ class Trainer:
         adv_all = torch.from_numpy(batch["adv"])
         data["adv"] = (adv_all - adv_all.mean()) / (adv_all.std() + 1e-8)
 
-        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "pull": 0.0, "n": 0}
+        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "cost": 0.0, "pull": 0.0, "n": 0}
         if self.thoughts and (self.thoughts.data is None or self.updates % 20 == 0):
             self.thoughts.refresh()          # new solved hands may have arrived
         lessons = self.thoughts is not None and self.thoughts.data is not None
@@ -368,6 +379,8 @@ class Trainer:
                 a = mb["adv"]
                 surrogate = torch.min(ratio * a, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * a)
                 surrogate = torch.where(a < 0, torch.max(surrogate, cfg.negative_clip * a), surrogate)
+                if lessons and cfg.reward_share < 1:
+                    surrogate = surrogate * torch.where(taught(mb, cfg.taught_street), cfg.reward_share, 1.0)
                 probs = logp_all.exp()
                 entropy = -(probs * logp_all.clamp(min=-30)).sum(dim=1).mean()
                 value_loss = torch.nn.functional.smooth_l1_loss(value, mb["ret"]) if value is not None else torch.zeros((), device=dev)
@@ -379,9 +392,10 @@ class Trainer:
                     loss = loss + cfg.anchor * distance_to_anchor
                     stats["pull"] += distance_to_anchor.item()
                 if lessons:
-                    gap = distance(self.net, self.thoughts.batch(cfg.minibatch // 2, dev))
-                    loss = loss + cfg.thought_coef * gap
+                    gap, cost = distance(self.net, self.thoughts.batch(cfg.minibatch // 2, dev))
+                    loss = loss + cfg.thought_coef * gap + cfg.cost_coef * cost
                     stats["copying"] += gap.item()
+                    stats["cost"] += cost.item()
 
                 self.opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -431,7 +445,7 @@ class Trainer:
                       f"explained {stats['explained']:.0%} | change {stats['change']:.4f} | clipped {stats['clipped']:.0%} | "
                       + (f"noise {stats['noise'][1]:.3f} (was {stats['noise'][0]:.3f}) | " if stats.get("noise") else "")
                       + (f"from anchor {stats['pull']:.4f} | " if self.slow else "")
-                      + (f"from solver {stats['copying']:.3f} | " if self.thoughts else "")
+                      + (f"from solver {stats['copying']:.3f} | gives up {100 * stats['cost']:.1f}% | " if self.thoughts else "")
                       + f"{elapsed / 60:5.1f} min", flush=True)
                 if on_log:
                     on_log(self)

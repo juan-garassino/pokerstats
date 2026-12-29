@@ -203,6 +203,14 @@ impl Solver {
         self.core.set_strategy(&to_steps(&path)?, &flat).map_err(PyValueError::new_err)
     }
 
+    /// What each action after `path` is worth in chips to each hand of the player to act, as float32
+    /// (actions, 1326) in the order of `strategy`; None if the path is not in the tree.
+    fn action_values<'py>(&self, py: Python<'py>, path: Vec<(i64, i64)>) -> PyResult<Option<Bound<'py, numpy::PyArray2<f32>>>> {
+        let steps = to_steps(&path)?;
+        let found = py.allow_threads(|| self.core.action_values(&steps));
+        Ok(found.map(|v| Array2::from_shape_vec((v.len() / COMBOS, COMBOS), v).expect("shape").into_pyarray(py)))
+    }
+
     /// Average result in chips for every hand of both seats at the root, as float32 (2, 1326).
     fn values<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f32>> {
         let both = py.allow_threads(|| [self.core.values(0), self.core.values(1)].concat());
