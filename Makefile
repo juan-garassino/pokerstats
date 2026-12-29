@@ -65,7 +65,7 @@ START ?= models/all_sizes_9.pt
 TOTAL ?= 600
 train-more:
 	uv run --no-sync python -u -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --tables 4096 --all-formats --pot-scale 0.5 \
-		--entropy 0.015 --entropy-final 0.003 --lr 2e-4 \
+		--entropy 0.004 --entropy-final 0.001 --lr 2e-4 \
 		--minutes $(TOTAL) --keep-every 120 --out $(RUN) \
 		$(if $(wildcard $(RUN)),--resume $(RUN),$(if $(wildcard $(START)),--resume $(START) --weights-only))
 

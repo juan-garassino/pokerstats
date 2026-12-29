@@ -81,7 +81,7 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   (`pool_fraction` > 0 would add past versions; off by default). Exploration and learning rate fall over the run.
   `--all-formats` adds antes, 5-300 BB stacks, prize money, and tables where some seats are the current network
   with a habit (`style_share`); their play is not learned from.
-  Exploration above about 0.02 made a strong network worse within minutes; `--pot-scale 0.5` helped (see `docs/PLAN.md`).
+  Too much exploration makes a strong network worse: 0.035 within minutes, 0.015 within half an hour; `--pot-scale 0.5` helped (see `docs/PLAN.md`).
 - `envs.py` — `MixedEnv`: tables of different sizes (2-9 players) stepped in one batch, so one
   network trains on every size. `Config.players` is an int or a list; `DEFAULT_MIX` sets the shares.
 - `evaluate.py` — `versus_simple` (always-call, random, another net), `versus_bots`, `probe`, `report`.
