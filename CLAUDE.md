@@ -102,6 +102,8 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `leaf.py` — the small network that values hands at the end of the flop, learned from solved turns (`collect`, `train`).
 - `tournament.py` — whole single-table tournaments between two networks. `scripts/exam_formats.py NEW OLD` compares
   two networks at every table size and format.
+- `scripts/average.py` — keeps a running average of a network while it trains (`*_avg.pt`), stronger than the latest
+  version when self-play circles.
 - `scripts/referee.py` — scores a run against a reference network while it trains, keeps the strongest version
   (`*_best.pt`) and stops the run after two clear losses in a row. Use it for every long run. The training log's
   `explained` (share of results the value estimate predicts), `change` (KL per update) and `clipped` show its health.

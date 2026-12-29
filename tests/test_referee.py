@@ -31,3 +31,11 @@ def test_it_scores_a_finished_run_and_keeps_the_best(tmp_path):
                          env={"PYTHONPATH": str(root), "PATH": "/usr/bin:/bin"})
     assert "average" in out.stdout, out.stderr
     assert (tmp_path / "run_best.pt").exists()
+
+
+def test_the_running_average_moves_towards_the_latest_network():
+    from average import blend
+    average, latest = PokerNet(32, 1), PokerNet(32, 1)
+    before = average.cards_in.weight.clone()
+    blend(average, latest, 0.75)
+    torch.testing.assert_close(average.cards_in.weight, 0.75 * before + 0.25 * latest.cards_in.weight)
