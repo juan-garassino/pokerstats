@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from .anchor import follow, pull
 from .actions import legal_bands, to_engine
 from .envs import MAX_PLAYERS, MixedEnv, split_tables
 from .net import GLOBAL_DIM, OBS_KEYS, SEAT_DIM, VALUE_SCALE, PokerNet, pick_device, to_tensors
@@ -46,6 +47,8 @@ class Config:
     entropy: float = 0.05        # exploration bonus at the start of training ...
     entropy_final: float = 0.01  # ... and at the end (linear in between)
     value_coef: float = 0.5
+    anchor: float = 0.0          # pull towards a slow average of itself, so self-play does not circle
+    anchor_decay: float = 0.997  # per update; 0.997 averages about the last 330 updates
     thought_coef: float = 0.5    # weight of copying the solver, when there are solved decisions
     pot_scale: float = 0.0       # divide each decision's advantage by pot ** this, so small pots count too
     pool_fraction: float = 0.0   # optional share of tables against a past version (0 = only its current self)
@@ -88,6 +91,7 @@ class Trainer:
         self.target = None           # a frozen network to exploit: every table is one learner seat against it
         self.entropy = cfg.entropy
         self.thoughts = None         # solved decisions to learn from (`think.Thoughts`)
+        self.slow = self._frozen() if cfg.anchor > 0 else None   # the anchor (`anchor.py`)
         self.updates = 0
         self.hands = 0
         self.decisions = 0
@@ -97,7 +101,7 @@ class Trainer:
         """Everything besides the weights that a restart needs to carry on where it stopped."""
         return {"inputs": INPUTS, "opt": self.opt.state_dict(), "pool": [p.state_dict() for p in self.pool],
                 "updates": self.updates, "hands": self.hands, "decisions": self.decisions,
-                "minutes": self.minutes, "rng": self.rng.bit_generator.state, "torch_rng": torch.get_rng_state()}
+                "slow": self.slow.state_dict() if self.slow else None, "minutes": self.minutes, "rng": self.rng.bit_generator.state, "torch_rng": torch.get_rng_state()}
 
     def restore(self, state: dict):
         self.opt.load_state_dict(state["opt"])
@@ -105,6 +109,8 @@ class Trainer:
         for weights in state["pool"]:
             self.pool.append(self._frozen())
             self.pool[-1].load_state_dict(weights)
+        if self.slow:
+            self.slow.load_state_dict(state.get("slow") or self.net.state_dict())
         for key in ("updates", "hands", "decisions", "minutes"):
             setattr(self, key, state[key])
         self.rng.bit_generator.state = state["rng"]
@@ -251,7 +257,7 @@ class Trainer:
         adv_all = torch.from_numpy(batch["adv"])
         data["adv"] = (adv_all - adv_all.mean()) / (adv_all.std() + 1e-8)
 
-        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "n": 0}
+        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "pull": 0.0, "n": 0}
         lessons = self.thoughts.refresh() if self.thoughts else 0
         if lessons:
             from .think import distance
@@ -273,6 +279,12 @@ class Trainer:
                 entropy = -(probs * logp_all.clamp(min=-30)).sum(dim=1).mean()
                 value_loss = torch.nn.functional.smooth_l1_loss(value, mb["ret"])
                 loss = -surrogate.mean() + cfg.value_coef * value_loss - self.entropy * entropy
+                if self.slow:
+                    with torch.no_grad():
+                        slow_logp, _ = self.slow(mb, mb["mask"], with_value=False)
+                    distance_to_anchor = pull(logp_all, slow_logp)
+                    loss = loss + cfg.anchor * distance_to_anchor
+                    stats["pull"] += distance_to_anchor.item()
                 if lessons:
                     gap = distance(self.net, self.thoughts.batch(cfg.minibatch // 2, dev))
                     loss = loss + cfg.thought_coef * gap
@@ -290,6 +302,8 @@ class Trainer:
                     stats["clipped"] += ((ratio - 1).abs() > cfg.clip).float().mean().item()
                 stats["n"] += 1
 
+        if self.slow:
+            follow(self.slow, self.net, cfg.anchor_decay)
         self.updates += 1
         if self.target is None and cfg.pool_fraction > 0 and self.updates % cfg.snapshot_every == 0:
             self.pool.append(self._frozen())
@@ -321,6 +335,7 @@ class Trainer:
                 print(f"update {self.updates:5d} | {self.hands / 1e6:7.2f}M hands | {rate:7.0f} hands/s | "
                       f"entropy {stats['entropy']:.3f} | value loss {stats['value']:.4f} | "
                       f"explained {stats['explained']:.0%} | change {stats['change']:.4f} | clipped {stats['clipped']:.0%} | "
+                      + (f"from anchor {stats['pull']:.4f} | " if self.slow else "")
                       + (f"from solver {stats['copying']:.3f} | " if self.thoughts else "")
                       + f"{elapsed / 60:5.1f} min", flush=True)
                 if on_log:
