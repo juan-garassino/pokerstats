@@ -62,6 +62,9 @@ pub struct Solver {
     reach: [Vec<f32>; 2],
     /// Total weight of hand pairs that do not share a card.
     pairs: f64,
+    live: [usize; 2],
+    /// Half of what players no longer in the hand left in the pot.
+    dead: f32,
     iterations: u32,
 }
 
@@ -72,6 +75,8 @@ struct Builder<'a> {
     first_street: usize,
     /// Board cards known at the root.
     board_len: usize,
+    /// The two seats still in the hand; player 0 of the tree is the lower one.
+    live: [usize; 2],
     flop: Option<(Arc<Flop>, Arc<LeafNet>)>,
 }
 
@@ -154,9 +159,12 @@ impl Builder<'_> {
 
     fn build(&mut self, s: State, raises: usize, forced: &[Action]) -> Node {
         if s.done {
-            let amount = s.total[0].min(s.total[1]) as f32;
+            // Both have put in the same by now, so winning is worth half the pot more than splitting it
+            // and losing half the pot less. Chips from players who folded earlier add the same constant
+            // to every result, which changes no decision (`values` adds it back).
+            let amount = s.pot() as f32 / 2.0;
             if !s.showdown {
-                return Node::Fold { winner: s.folded[0] as usize, amount };
+                return Node::Fold { winner: s.folded[self.live[0]] as usize, amount };
             }
             if let Some((flop, _)) = &self.flop {
                 return Node::AllIn { amount, flop: flop.clone() };
@@ -176,8 +184,8 @@ impl Builder<'_> {
                 if !next.done && next.street > s.street {
                     if let Some((flop, net)) = &self.flop {
                         let pot = next.pot() as f32;
-                        let behind = next.stack[0].min(next.stack[1]) as f32;
-                        return Node::Leaf { pot, depth: behind / pot, first: next.to_act, flop: flop.clone(), net: net.clone() };
+                        let behind = next.stack[self.live[0]].min(next.stack[self.live[1]]) as f32;
+                        return Node::Leaf { pot, depth: behind / pot, first: (next.to_act == self.live[1]) as usize, flop: flop.clone(), net: net.clone() };
                     }
                     return self.chance(&next, |b, dealt| b.build(dealt, 0, &[]));
                 }
@@ -185,7 +193,7 @@ impl Builder<'_> {
             })
             .collect();
         let size = actions.len() * self.hands.len();
-        Node::Act { player: s.to_act, actions, children, regret: vec![0.0; size], sum: vec![0.0; size] }
+        Node::Act { player: (s.to_act == self.live[1]) as usize, actions, children, regret: vec![0.0; size], sum: vec![0.0; size] }
     }
 }
 
@@ -418,12 +426,14 @@ fn respond(node: &Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32],
 }
 
 impl Solver {
-    /// `state` is a heads-up hand on the turn or river, or on the flop if `leaf` is given. `ranges` gives each seat's weight for all
+    /// `state` is a hand with two players left, both with chips, at any table size, on the turn or river, or on the flop if `leaf` is given. `ranges` gives the weight of each
+    /// of the two (lower seat first) for all
     /// 1326 hands (`combo_index` order); hands using a board card are ignored. `path` lists
     /// actions already taken from `state`; their exact sizes are included in the tree.
     pub fn new(state: &State, ranges: [&[f32]; 2], menu: &Menu, path: &[Action], leaf: Option<Arc<LeafNet>>) -> Result<Solver, String> {
-        if state.n != 2 || state.done || state.street < if leaf.is_some() { 1 } else { 2 } {
-            return Err("the solver needs a heads-up hand in progress on the turn or river (or the flop, with a leaf network)".into());
+        let live: Vec<usize> = (0..state.n).filter(|&j| !state.folded[j]).collect();
+        if live.len() != 2 || state.done || state.street < if leaf.is_some() { 1 } else { 2 } {
+            return Err("the solver needs a hand in progress between two players on the turn or river (or the flop, with a leaf network)".into());
         }
         if ranges.iter().any(|r| r.len() != COMBOS || r.iter().any(|w| !w.is_finite() || *w < 0.0)) {
             return Err(format!("each range needs {COMBOS} finite weights of zero or more"));
@@ -458,9 +468,11 @@ impl Solver {
             return Err("the two ranges cannot be held at the same time".into());
         }
         let flop = leaf.filter(|_| state.street == 1).map(|net| (Arc::new(Flop::new(board)), net));
-        let mut builder = Builder { menu, flop, hands: &hands, tables: HashMap::new(), first_street: state.street, board_len: board.len() };
+        let live = [live[0], live[1]];
+        let dead = (0..state.n).filter(|j| !live.contains(j)).map(|j| state.total[j]).sum::<i64>() as f32 / 2.0;
+        let mut builder = Builder { menu, flop, live, hands: &hands, tables: HashMap::new(), first_street: state.street, board_len: board.len() };
         let root = builder.build(state.clone(), 0, path);
-        Ok(Solver { root, hands, reach, pairs, iterations: 0 })
+        Ok(Solver { root, hands, reach, pairs, live, dead, iterations: 0 })
     }
 
     pub fn run(&mut self, iterations: u32) {
@@ -482,20 +494,21 @@ impl Solver {
         (self.total(0, true) + self.total(1, true)) / 2.0
     }
 
-    /// Seat 0's average result in chips, counted from the start of the hand.
+    /// The lower seat's average result in chips, counted from the start of the hand.
     pub fn value(&self) -> f64 {
-        self.total(0, false)
+        self.total(0, false) + self.dead as f64
     }
 
-    /// Each hand's average result in chips at the root for `seat`, both sides playing the average
+    /// Each hand's average result in chips at the root for `player` (0 or 1, the lower
+    /// seat first), both sides playing the average
     /// strategy, by `combo_index`. Zero for hands that cannot be held.
-    pub fn values(&self, seat: usize) -> Vec<f32> {
-        let v = respond(&self.root, &self.hands, seat, &self.reach[seat], &self.reach[1 - seat], false);
-        let weight = fold_value(&self.reach[1 - seat], 1.0);
+    pub fn values(&self, player: usize) -> Vec<f32> {
+        let v = respond(&self.root, &self.hands, player, &self.reach[player], &self.reach[1 - player], false);
+        let weight = fold_value(&self.reach[1 - player], 1.0);
         let mut out = vec![0f32; COMBOS];
         for (k, h) in self.hands.iter().enumerate() {
             if weight[k] > 1e-9 {
-                out[combo_index(h[0], h[1])] = v[k] / weight[k];
+                out[combo_index(h[0], h[1])] = v[k] / weight[k] + self.dead;
             }
         }
         out
@@ -521,6 +534,6 @@ impl Solver {
                 out[a * COMBOS + combo_index(h[0], h[1])] = probs[a * n + k];
             }
         }
-        Some((*player, actions.clone(), out))
+        Some((self.live[*player], actions.clone(), out))
     }
 }

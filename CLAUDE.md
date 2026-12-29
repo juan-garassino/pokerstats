@@ -45,6 +45,8 @@ The source of truth for game rules. Exact No-Limit Hold'em for 2-9 players, inte
 `pokerStats/learn/net.py` follow it).
 
 - `engine/src/game.rs` — `State`: blinds, turn order, min-raise, reopening, side pots, payoffs.
+- `engine/src/table.rs` — prize money (independent chip model), random prize structures, and each seat's
+  remembered habits. Results in prize-money hands are scaled so that winner-takes-all equals chips.
 - `engine/src/eval.rs` — 5-7 card evaluator. Cards are `0..52`, `rank = c // 4`, `suit = c % 4`
   in `"23456789TJQKA"` x `"cdhs"` order.
 - `engine/src/python.rs` — `Game(stacks, deck, button, sb, bb)` for one table with an explicit
@@ -55,8 +57,9 @@ The source of truth for game rules. Exact No-Limit Hold'em for 2-9 players, inte
   `observe`; `random_playouts` for benchmarking.
 - Actions: `0` fold, `1` check/call, `2` raise-to `amount` (total street commitment). Any amount
   between `min_raise_to` and `max_raise_to` is legal; sizing menus live in `pokerStats/sizing.py`.
-- `engine/src/solve.rs` — `Solver`: heads-up turn/river solver for whole ranges (discounted regret
-  minimisation). From Python: `Solver(game, ranges, path)`, `.run(n)`, `.strategy(path)`,
+- `engine/src/solve.rs` — `Solver`: solves the turn/river for whole ranges once two players are left, at any table size
+  (discounted regret minimisation). With a `LeafNet` it also solves the flop, stopping where the turn is dealt
+  (`engine/src/flop.rs`). From Python: `Solver(game, ranges, path)`, `.run(n)`, `.strategy(path)`,
   `.exploitability()`. Checked in `engine/tests/solver.rs`, including a spot with an exact answer;
   `cargo run --release --bin solve_bench` prints turn solve times and accuracy.
 - `engine/tests/rules.rs` — one test per rule. `tests/engine_diff.py` replays random hands
@@ -76,6 +79,8 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `selfplay.py` — `Config`, `Trainer`: PPO over thousands of tables, reward = the seat's hand
   result in BB (all-ins scored by average over runouts), no shaping. Every seat is the current network
   (`pool_fraction` > 0 would add past versions; off by default). Exploration and learning rate fall over the run.
+  `--all-formats` adds antes, 5-300 BB stacks, prize money, and tables where some seats are the current network
+  with a habit (`style_share`); their play is not learned from.
 - `envs.py` — `MixedEnv`: tables of different sizes (2-9 players) stepped in one batch, so one
   network trains on every size. `Config.players` is an int or a list; `DEFAULT_MIX` sets the shares.
 - `evaluate.py` — `versus_simple` (always-call, random, another net), `versus_bots`, `probe`, `report`.
@@ -89,8 +94,11 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   `python -m pokerStats.learn.highlights --model CHECKPOINT --players 6` (`--text` prints them,
   `--replay FILE` shows saved ones). `TableView.play_hand(deck=, button=, title=)` fixes the deal.
 - `search.py` — `SearchAgent`: the network plays preflop and flop while both sides' ranges are tracked;
-  the turn and river are solved. Heads-up only. The CLI plays it against the same network without search:
-  `python -m pokerStats.learn.search --model CHECKPOINT --decks 2000 [--first-street 3]`.
+  streets that begin with two players are solved from the turn on (from the flop with `--leaf`). The CLI plays it against the same network without search:
+  `python -m pokerStats.learn.search --model CHECKPOINT --decks 2000 [--players 6] [--first-street 3]`.
+- `leaf.py` — the small network that values hands at the end of the flop, learned from solved turns (`collect`, `train`).
+- `tournament.py` — whole single-table tournaments between two networks. `scripts/exam_formats.py NEW OLD` compares
+  two networks at every table size and format.
 - `slumbot.py` — heads-up match against Slumbot's public API:
   `python -m pokerStats.learn.slumbot --model CHECKPOINT --hands 2000 [--search]`.
 - `train.py` — CLI: `make train-mini`, or `python -m pokerStats.learn.train --players 2 --minutes 30`.

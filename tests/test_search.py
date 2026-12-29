@@ -107,3 +107,36 @@ def test_replaying_a_hand_street_by_street_gives_the_same_ranges():
         replayed.observe(*move)
     np.testing.assert_allclose(whole.ranges, replayed.ranges)
     assert whole.game.street == 3 and replayed.searches == 1 and replayed.fallbacks == 0
+
+
+def test_search_works_at_bigger_tables_once_two_players_are_left():
+    net, rng = calling_net(), np.random.default_rng(2)
+    solved = 0
+    for hand in range(4):
+        deck = [int(c) for c in rng.permutation(52)[:2 * 4 + 5]]
+        agents = [SearchAgent(net, k, seed=[hand, k], first_street=3, iterations=5) for k in range(4)]
+        for agent in agents:
+            agent.new_hand([5000] * 4, deck, hand % 4, 50, 100)
+        game = agents[0].game
+        start = game.street
+        while not game.done:
+            if game.street == 0:       # two players fold before the flop
+                kind = "fold" if game.can_fold and sum(game.folded) < 2 else "call"
+                move = (kind, 0)
+            else:
+                start = game.street
+                assert all(a.thinks == (start >= 3) for a in agents)
+                move = agents[game.to_act].act()
+            for agent in agents:
+                agent.observe(*move)
+        solved += sum(a.searches for a in agents)
+        assert all(a.fallbacks == 0 and np.isfinite(a.ranges).all() for a in agents)
+    assert solved > 0
+
+
+def test_a_small_match_at_a_bigger_table_runs(tmp_path):
+    from pokerStats.learn.net import save
+    path = str(tmp_path / "net.pt")
+    save(calling_net(), path)
+    result = match(path, decks=10, workers=1, iterations=5, first_street=3, players=4, log=False)
+    assert result["hands"] == 40 and np.isfinite(result["rate"])

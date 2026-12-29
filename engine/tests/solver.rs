@@ -216,3 +216,33 @@ fn flop_search_converges_and_values_hands_by_odds_without_a_trained_leaf() {
     assert!(a[index("Qc Qd")] > 40.0 && a[index("7c 2h")] < -10.0);
     assert!((a.iter().sum::<f32>() + b.iter().sum::<f32>()).abs() / 1176.0 < 0.5);
 }
+
+/// Three-handed, the small blind folds: the same pot and stacks as heads-up must give the same play,
+/// and each player's result is better by half of what the folded player left.
+#[test]
+fn chips_from_a_folded_player_change_the_result_but_not_the_play() {
+    let two = spot("Ah Kd 8c 5s 2h", 3, 100);
+    let board = cards("Ah Kd 8c 5s 2h");
+    let mut deck: Vec<u8> = (0..52).filter(|c| !board.contains(c)).take(6).collect();
+    deck.extend(&board);
+    let mut three = State::new(3, 10, 20, 0, &[145; 3], &deck).unwrap();
+    for a in [Action::RaiseTo(45), Action::Fold, Action::CheckCall] {
+        three.apply(a).unwrap();
+    }
+    while three.street < 3 {
+        three.apply(Action::CheckCall).unwrap();
+    }
+    assert_eq!((two.pot(), three.pot(), three.to_act), (100, 100, 2));
+    let bettor = range(&["As Ac", "4c 3c", "7d 6d", "7h 6h"]);
+    let catcher = range(&["Qc Kc", "Ks Qs"]);
+    let solve = |s: &State| {
+        let mut solver = Solver::new(s, [&catcher, &bettor], &menu(&[0.5]), &[], None).unwrap();
+        solver.run(300);
+        solver
+    };
+    let (a, b) = (solve(&two), solve(&three));
+    let ((_, _, p), (seat, _, q)) = (a.strategy(&[]).unwrap(), b.strategy(&[]).unwrap());
+    assert_eq!(seat, 2);
+    assert!(p.iter().zip(&q).all(|(x, y)| (x - y).abs() < 1e-4));
+    assert!((b.value() - a.value() - 5.0).abs() < 1e-3, "{} against {}", b.value(), a.value());
+}

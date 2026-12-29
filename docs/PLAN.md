@@ -3,12 +3,14 @@
 ## Where we are
 - Search on the turn and river works: +22.0 ± 7.7 BB/100 against the same network without it.
 - Against Slumbot with search: +13.3 ± 26.2 over 3,999 hands. Promising, not proven.
-- Running since 11:41 on 29 December: 10 hours of self-play at all table sizes, only against its current self (`checkpoints/self1.pt`).
-- That run fixes the trainer: more exploration, a learning rate that falls, and restarts that lose nothing.
+- A cash-only run with more exploration (`checkpoints/self1.pt`, 27M hands) was behind the old network after 3 hours: -23 BB/100 heads-up, -21 at 6 players. It was stopped to train every format instead.
+- Running since 15:09 on 29 December, 10 hours: one network for everything (`checkpoints/all_formats.pt`), started from `self1.pt`: 2 to 9 players, antes, 5 to 300 big blinds, prize money, and opponents with habits.
+- Built and tested: antes (60,000 hands identical to PokerKit), prize money, memory of players, tournaments, flop search, and search at any table size once two players are left.
+- Being measured: flop search against turn and river search; search at 6 players.
 
 ## 1. Read the new run
-- Continue it after a stop: `make train-more`. Progress: `checkpoints/self1.log`.
-- Compare old and new: `uv run python -m pokerStats.learn.evaluate --model checkpoints/self1.pt --against models/all_sizes_9.pt --players 2 6 9`.
+- Continue it after a stop: `make train-more RUN=checkpoints/all_formats.pt`. Progress: `checkpoints/all_formats.log`.
+- Compare old and new in every format: `python scripts/exam_formats.py checkpoints/all_formats.pt models/all_sizes_9.pt`.
 - **Pass:** it clearly beats the old network and is harder to exploit. If not, keep the old one and change the exploration, not the hours.
 
 ## 2. Finish search, heads-up
@@ -21,7 +23,7 @@
 - **Pass:** each round improves the network alone and with search. If it goes in circles, switch to Pluribus's regret method.
 
 ## 4. Remove the limits
-In this order, because antes, tournaments and player memory change what the network sees: build them before the next long training, so we train once.
+All built except search with three or more players still in, and other games. What is left is training and passing the tests.
 - **Even strength at every size:** test 2 to 9 players separately, find the weakest sizes and give them more tables. **Pass:** at every size it beats the old network, and a network trained only to exploit it wins less than before.
 - **Antes and stack depth:** antes in the engine (checked against PokerKit), and stacks from 5 to 300 big blinds. **Pass:** beats a network that never saw antes or those depths, in those games.
 - **Tournaments:** rising blinds, unequal stacks, and prize money instead of chips as the goal. **Pass:** wins more prize money than the cash-game network in simulated tournaments.
