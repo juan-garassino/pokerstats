@@ -8,7 +8,7 @@
 
 ## 1. Read the new run
 - Continue it after a stop: `make train-more`. Progress: `checkpoints/self1.log`.
-- Compare old and new: `uv run python -m pokerStats.learn.evaluate --model checkpoints/self1.pt --against checkpoints/all_sizes_9.pt --players 2 6 9`.
+- Compare old and new: `uv run python -m pokerStats.learn.evaluate --model checkpoints/self1.pt --against models/all_sizes_9.pt --players 2 6 9`.
 - **Pass:** it clearly beats the old network and is harder to exploit. If not, keep the old one and change the exploration, not the hours.
 
 ## 2. Finish search, heads-up
