@@ -5,6 +5,7 @@ pub mod game;
 pub mod sim;
 pub mod flop;
 pub mod solve;
+pub mod odds;
 pub mod table;
 
 #[cfg(feature = "python")]

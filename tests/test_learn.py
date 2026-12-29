@@ -196,3 +196,29 @@ def test_a_restart_carries_on_where_training_stopped(tmp_path):
     # The last update of the schedule runs at three quarters of the way down.
     lr = second.opt.param_groups[0]["lr"]
     assert abs(lr - (3e-4 + (3e-5 - 3e-4) * 0.75)) < 1e-9
+
+
+def test_odds_are_inputs_and_older_networks_play_as_before(tmp_path):
+    env = pokerengine.BatchEnv(64, 3, 10000, 50, 100, seed=2)
+    env.reset()
+    for _ in range(4):
+        env.encode()
+        env.step(np.ones(64, dtype=np.int64), np.zeros(64, dtype=np.int64))
+    obs = env.encode()
+    mask = torch.from_numpy(legal_bands(obs)[0])
+    data = to_tensors(obs, "cpu")
+    assert ((data["odds"][:, 1:3] >= 0) & (data["odds"][:, 1:3] <= 1)).all() and (data["share"] > 0).any()
+    torch.manual_seed(0)
+    net = PokerNet(32, 1)
+    torch.nn.init.normal_(net.policy[-1].weight)
+    path = str(tmp_path / "old.pt")
+    state = {k: v for k, v in net.state_dict().items() if k not in ("odds_in.weight", "share_in.weight")}
+    torch.save({"config": net.config, "state": state}, path)
+    torch.testing.assert_close(load(path)[0](data, mask)[0], net(data, mask)[0])
+    # The policy must not see the share against the real opposing hands.
+    torch.nn.init.normal_(net.odds_in.weight)
+    torch.nn.init.normal_(net.share_in.weight)
+    logp, value = net(data, mask)
+    logp2, value2 = net({**data, "share": torch.rand(64)}, mask)
+    torch.testing.assert_close(logp, logp2)
+    assert not torch.allclose(value, value2)

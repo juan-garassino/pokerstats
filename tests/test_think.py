@@ -37,7 +37,7 @@ def test_training_moves_the_network_towards_the_solver(tmp_path):
     np.savez(tmp_path / "a.npz", **{k: np.concatenate([f[k] for f in found]) for k in found[0]})
     trainer = Trainer(Config(tables=32, steps=8, width=32, blocks=1, minibatch=512, device="cpu", thought_coef=5.0, lr=3e-3))
     trainer.thoughts = think.Thoughts(str(tmp_path))
-    assert trainer.thoughts.refresh() == 30 * think.HANDS
+    assert trainer.thoughts.refresh() == len(found) * think.HANDS
     exam = trainer.thoughts.batch(1024, "cpu")
     with torch.no_grad():
         before = float(think.distance(trainer.net, exam)[0])
@@ -48,7 +48,7 @@ def test_training_moves_the_network_towards_the_solver(tmp_path):
 
 
 def test_new_files_are_picked_up_and_old_lessons_make_room(tmp_path):
-    one = {k: np.zeros((10, 1, 2)) for k in ("hole", "target", "cost")}
+    one = {"board": np.full((10, 5), -1), "hole": np.tile([0, 1], (10, 1, 1)), "target": np.zeros((10, 1, 14))}
     thoughts = think.Thoughts(str(tmp_path), keep=15)
     for name in "abc":
         np.savez(tmp_path / f"{name}.npz", **one)

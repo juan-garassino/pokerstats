@@ -19,6 +19,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+import pokerengine
+
 from .actions import N_ACTIONS, legal_bands
 from .envs import DEFAULT_MIX
 from .net import OBS_KEYS, load
@@ -134,6 +136,11 @@ class Thoughts:
             with np.load(path) as file:
                 part = self.parts[path] = {k: file[k] for k in file.files}
             part.setdefault("cost", np.zeros_like(part["target"]))      # files from before costs were kept
+            if "odds" not in part:
+                n, hands = part["hole"].shape[:2]
+                odds, _ = pokerengine.card_odds(part["hole"].reshape(-1, 2).astype(np.int64),
+                                                np.repeat(part["board"], hands, axis=0).astype(np.int64), None)
+                part["odds"] = odds.reshape(n, hands, -1).astype(np.float16)
         if new:
             # Newest first until there are enough; older files are emptied but remembered as read.
             room = self.keep
@@ -147,12 +154,13 @@ class Thoughts:
     def batch(self, size: int, device) -> dict:
         rows = self.rng.integers(len(self.data["target"]), size=size)
         hands = self.rng.integers(self.data["target"].shape[1], size=size)
-        out = {k: torch.from_numpy(v[rows, hands] if k in ("hole", "target", "cost") else v[rows]).to(device)
+        out = {k: torch.from_numpy(v[rows, hands] if k in ("hole", "target", "cost", "odds") else v[rows]).to(device)
                for k, v in self.data.items()}
         out["target"], out["cost"] = out["target"].float(), out["cost"].float()
         out["target"] = out["target"] / out["target"].sum(dim=1, keepdim=True)
         for key in ("hole", "board", "hist_code"):
             out[key] = out[key].long()
+        out["odds"], out["share"] = out["odds"].float(), torch.zeros(size, device=device)
         out["opp_hole"] = torch.full((size, 8, 2), -1, device=device)
         return out
 

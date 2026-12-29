@@ -19,6 +19,7 @@ import argparse
 import multiprocessing as mp
 import os
 import time
+from functools import lru_cache
 
 import numpy as np
 import torch
@@ -39,12 +40,20 @@ def combo(cards) -> int:
     return hi * (hi - 1) // 2 + lo
 
 
+@lru_cache(maxsize=128)
+def _odds(board: tuple) -> tuple:
+    """`net.card_odds` of all 1326 hands on a board."""
+    odds, share = pokerengine.card_odds(COMBOS, np.tile(np.array(board, dtype=np.int64), (len(COMBOS), 1)), None)
+    return odds, share
+
+
 @torch.no_grad()
 def range_policy(net, obs: dict, mask: np.ndarray, device="cpu") -> np.ndarray:
     """The network's action probabilities (1326, 14) for every hand the player to act could hold."""
     batch = {key: np.repeat(obs[key][:1], len(COMBOS), axis=0) for key in OBS_KEYS if key != "opp_hole"}
     batch["hole"] = COMBOS
     batch["opp_hole"] = np.full((len(COMBOS), *obs["opp_hole"].shape[1:]), -1, dtype=np.int64)
+    batch["odds"], batch["share"] = _odds(tuple(int(c) for c in obs["board"][0]))
     logp, _ = net(to_tensors(batch, device), torch.from_numpy(mask[:1]).to(device), with_value=False)
     return logp.exp().cpu().numpy()
 

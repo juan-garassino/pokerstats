@@ -987,6 +987,55 @@ fn random_playouts(py: Python<'_>, hands: u64, players: usize, stack: i64, sb: i
     }))
 }
 
+/// Card odds per row: `hole` (n, 2), `board` (n, 5) and `others` (n, 8, 2), int64 with -1 for no card.
+/// Returns float32 (n, 13) for the player's own cards (`odds::own`) and (n,) the share of the pot
+/// against the other hands listed (`odds::against`).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn card_odds<'py>(
+    py: Python<'py>,
+    hole: PyReadonlyArray2<i64>,
+    board: PyReadonlyArray2<i64>,
+    others: Option<numpy::PyReadonlyArray3<i64>>,
+) -> PyResult<(Bound<'py, numpy::PyArray2<f32>>, Bound<'py, numpy::PyArray1<f32>>)> {
+    use rayon::prelude::*;
+    let (hole, board) = (hole.as_array(), board.as_array());
+    let others = others.as_ref().map(|o| o.as_array());
+    let n = hole.nrows();
+    let fits = board.dim() == (n, 5) && hole.ncols() == 2 && others.is_none_or(|o| o.dim().0 == n && o.dim().2 == 2);
+    let legal = |c: &i64| (-1..52).contains(c);
+    if !fits || !hole.iter().chain(board.iter()).all(legal) || !others.is_none_or(|o| o.iter().all(legal)) {
+        return Err(PyValueError::new_err("expected hole (n, 2), board (n, 5) and others (n, k, 2) with cards -1..52"));
+    }
+    let rows: Vec<([f32; crate::odds::ODDS], f32)> = py.allow_threads(|| {
+        (0..n)
+            .into_par_iter()
+            .map(|i| {
+                if hole[[i, 0]] < 0 {
+                    return ([0.0; crate::odds::ODDS], 0.0);
+                }
+                let mine = [hole[[i, 0]] as u8, hole[[i, 1]] as u8];
+                let table: Vec<u8> = board.row(i).iter().filter(|&&c| c >= 0).map(|&c| c as u8).collect();
+                // A hand that uses a board card cannot be held.
+                if mine[0] == mine[1] || table.iter().any(|c| mine.contains(c)) {
+                    return ([0.0; crate::odds::ODDS], 0.0);
+                }
+                let share = others.map_or(0.0, |o| {
+                    let hands: Vec<[u8; 2]> = (0..o.dim().1)
+                        .filter(|&k| o[[i, k, 0]] >= 0)
+                        .map(|k| [o[[i, k, 0]] as u8, o[[i, k, 1]] as u8])
+                        .collect();
+                    if hands.is_empty() { 0.0 } else { crate::odds::against(mine, &table, &hands) }
+                });
+                (crate::odds::own(&[&mine[..], &table].concat()), share)
+            })
+            .collect()
+    });
+    let own: Vec<f32> = rows.iter().flat_map(|r| r.0).collect();
+    let share: Vec<f32> = rows.iter().map(|r| r.1).collect();
+    Ok((Array2::from_shape_vec((n, crate::odds::ODDS), own).expect("shape").into_pyarray(py), share.into_pyarray(py)))
+}
+
 #[pymodule]
 fn pokerengine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Game>()?;
@@ -996,6 +1045,7 @@ fn pokerengine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Flop>()?;
     m.add_function(wrap_pyfunction!(random_playouts, m)?)?;
     m.add_function(wrap_pyfunction!(prize_shares, m)?)?;
+    m.add_function(wrap_pyfunction!(card_odds, m)?)?;
     m.add("MAX_PLAYERS", MAX_PLAYERS)?;
     Ok(())
 }
