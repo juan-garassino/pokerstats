@@ -8,7 +8,8 @@ use pyo3::types::PyDict;
 
 use crate::game::{Action, Illegal, State, MAX_PLAYERS};
 use crate::sim::{deal, Rng};
-use crate::solve::{Menu, Solver as Core, COMBOS};
+use crate::flop::{Flop as FlopCore, LeafNet as LeafCore, INPUTS, PER_HAND};
+use crate::solve::{combo_index, Menu, Solver as Core, COMBOS};
 
 fn illegal(e: Illegal) -> PyErr {
     PyValueError::new_err(format!("illegal action: {e:?}"))
@@ -152,7 +153,7 @@ struct Solver {
 impl Solver {
     #[new]
     #[pyo3(signature = (game, ranges, path=Vec::new(), bets=vec![0.33, 0.75, 1.5], raises=vec![0.75],
-                        later_bets=vec![0.75], later_raises=Vec::new(), max_raises=2, max_all_in=3.0))]
+                        later_bets=vec![0.75], later_raises=Vec::new(), max_raises=2, max_all_in=3.0, leaf=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         game: PyRef<'_, Game>,
@@ -164,6 +165,7 @@ impl Solver {
         later_raises: Vec<f64>,
         max_raises: usize,
         max_all_in: f64,
+        leaf: Option<PyRef<'_, LeafNet>>,
     ) -> PyResult<Self> {
         let r = ranges.as_array();
         if r.dim() != (2, COMBOS) {
@@ -171,7 +173,8 @@ impl Solver {
         }
         let (a, b) = (r.row(0).to_vec(), r.row(1).to_vec());
         let menu = Menu { bets, raises, later_bets, later_raises, max_raises, max_all_in };
-        Core::new(&game.s, [&a, &b], &menu, &to_path(&path)?).map(|core| Solver { core }).map_err(PyValueError::new_err)
+        let leaf = leaf.map(|net| net.core.clone());
+        Core::new(&game.s, [&a, &b], &menu, &to_path(&path)?, leaf).map(|core| Solver { core }).map_err(PyValueError::new_err)
     }
 
     fn run(&mut self, py: Python<'_>, iterations: u32) {
@@ -180,6 +183,12 @@ impl Solver {
 
     fn exploitability(&self, py: Python<'_>) -> f64 {
         py.allow_threads(|| self.core.exploitability())
+    }
+
+    /// Average result in chips for every hand of both seats at the root, as float32 (2, 1326).
+    fn values<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f32>> {
+        let both = py.allow_threads(|| [self.core.values(0), self.core.values(1)].concat());
+        Array2::from_shape_vec((2, COMBOS), both).expect("shape").into_pyarray(py)
     }
 
     /// (seat to act, [(kind, amount), ...], float32 probabilities (actions, 1326)) after `path`,
@@ -202,6 +211,91 @@ impl Solver {
             let shape = (names.len(), COMBOS);
             (seat, names, Array2::from_shape_vec(shape, probs).expect("shape").into_pyarray(py))
         }))
+    }
+}
+
+/// The small network that values hands at the end of the flop: weights as (inputs, outputs) arrays.
+#[pyclass(frozen)]
+struct LeafNet {
+    core: std::sync::Arc<LeafCore>,
+}
+
+#[pymethods]
+impl LeafNet {
+    #[new]
+    fn new(weights: Vec<PyReadonlyArray2<f32>>, biases: Vec<Vec<f32>>) -> PyResult<Self> {
+        let width = biases.first().map_or(0, |b| b.len());
+        let layers: Vec<_> = weights.iter().zip(biases).map(|(w, b)| (w.as_array().iter().copied().collect(), b)).collect();
+        let layers = layers.try_into().map_err(|_| PyValueError::new_err("the leaf network has three layers"))?;
+        LeafCore::new(width, layers).map(|core| LeafNet { core: std::sync::Arc::new(core) }).map_err(PyValueError::new_err)
+    }
+}
+
+/// Card odds on one flop; builds the leaf network's inputs for training.
+#[pyclass(frozen)]
+struct Flop {
+    core: FlopCore,
+    index: Vec<usize>,
+}
+
+#[pymethods]
+impl Flop {
+    #[new]
+    fn new(py: Python<'_>, board: Vec<u8>) -> PyResult<Self> {
+        let distinct = board.iter().enumerate().all(|(k, c)| *c < 52 && !board[..k].contains(c));
+        if board.len() != 3 || !distinct {
+            return Err(PyValueError::new_err("a flop is three different cards"));
+        }
+        let mut index = Vec::new();
+        for hi in 1..52u8 {
+            for lo in 0..hi {
+                if !board.contains(&lo) && !board.contains(&hi) {
+                    index.push(combo_index(lo, hi));
+                }
+            }
+        }
+        Ok(Flop { core: py.allow_threads(|| FlopCore::new(&board)), index })
+    }
+
+    /// Positions of this flop's 1176 hands among the 1326.
+    #[getter]
+    fn hands(&self) -> Vec<usize> {
+        self.index.clone()
+    }
+
+    /// Wins minus losses over all runouts, (1176, 1176).
+    fn equity<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f32>> {
+        Array2::from_shape_vec((self.core.n, self.core.n), self.core.equity.clone()).expect("shape").into_pyarray(py)
+    }
+
+    /// Inputs (2 x 1176, INPUTS) and the opponent weight each hand faces (2, 1176).
+    #[allow(clippy::type_complexity)]
+    fn inputs<'py>(
+        &self,
+        py: Python<'py>,
+        ranges: PyReadonlyArray2<f32>,
+        depth: f32,
+        first: usize,
+    ) -> PyResult<(Bound<'py, numpy::PyArray2<f32>>, Bound<'py, numpy::PyArray2<f32>>)> {
+        let r = ranges.as_array();
+        if r.dim() != (2, COMBOS) || first > 1 {
+            return Err(PyValueError::new_err("ranges must have shape (2, 1326) and first must be 0 or 1"));
+        }
+        let own = [0, 1].map(|p| self.index.iter().map(|&k| r[[p, k]]).collect::<Vec<f32>>());
+        let views = self.core.view([&own[0], &own[1]], depth, first);
+        let mut x = Vec::with_capacity(2 * self.core.n * INPUTS);
+        for view in &views {
+            for k in 0..self.core.n {
+                x.extend_from_slice(&self.core.per_hand(view.equity[k], k)[..PER_HAND]);
+                x.extend_from_slice(&view.shared);
+            }
+        }
+        let [a, b] = views;
+        let weight = [a.weight, b.weight].concat();
+        Ok((
+            Array2::from_shape_vec((2 * self.core.n, INPUTS), x).expect("shape").into_pyarray(py),
+            Array2::from_shape_vec((2, self.core.n), weight).expect("shape").into_pyarray(py),
+        ))
     }
 }
 
@@ -751,6 +845,8 @@ fn pokerengine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Game>()?;
     m.add_class::<BatchEnv>()?;
     m.add_class::<Solver>()?;
+    m.add_class::<LeafNet>()?;
+    m.add_class::<Flop>()?;
     m.add_function(wrap_pyfunction!(random_playouts, m)?)?;
     m.add("MAX_PLAYERS", MAX_PLAYERS)?;
     Ok(())

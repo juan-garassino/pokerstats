@@ -22,6 +22,7 @@ from .actions import legal_bands, to_engine
 from .agent import KINDS
 from .evaluate import card, summary
 from .net import load
+from .leaf import load_leaf
 from .search import SearchAgent
 from .selfplay import choose
 
@@ -115,9 +116,9 @@ def play_hand(net, token, rng, agent=None) -> tuple:
         r = post("act", {"token": token, "incr": incr})
 
 
-def session(net, hands: int, seed: int, search=False) -> tuple:
+def session(net, hands: int, seed: int, search=False, leaf=None) -> tuple:
     rng = np.random.default_rng(seed)
-    agent = SearchAgent(net, 0, seed=seed) if search else None
+    agent = SearchAgent(net, 0, seed=seed, leaf=leaf) if search else None
     token, results, dropped = None, [], 0
     for _ in range(hands):
         try:
@@ -140,6 +141,7 @@ def main():
     parser.add_argument("--hands", type=int, default=1000)
     parser.add_argument("--sessions", type=int, default=2, help="parallel connections (keep this small)")
     parser.add_argument("--search", action="store_true", help="solve the turn and river")
+    parser.add_argument("--leaf", default=None, help="with --search: solve the flop too, with this value network")
     parser.add_argument("--seed", type=int, default=0)
     opts = parser.parse_args()
 
@@ -147,10 +149,11 @@ def main():
     torch.set_num_threads(1)
     net, _ = load(opts.model)
     net.eval()
+    leaf = load_leaf(opts.leaf).engine() if opts.leaf else None
     per = max(opts.hands // opts.sessions, 1)
     results, dropped, start = [], 0, time.time()
     with ThreadPoolExecutor(opts.sessions) as pool:
-        for part, lost in pool.map(lambda k: session(net, per, opts.seed + k, opts.search), range(opts.sessions)):
+        for part, lost in pool.map(lambda k: session(net, per, opts.seed + k, opts.search, leaf), range(opts.sessions)):
             results += part
             dropped += lost
     if len(results) < 2:

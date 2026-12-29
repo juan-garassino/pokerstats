@@ -1,14 +1,17 @@
 """
-A trained network that thinks before it acts on the turn and river (heads-up).
+A trained network that thinks before it acts on the flop, turn and river (heads-up).
 
     python -m pokerStats.learn.search --model checkpoints/all_sizes_9.pt --decks 2000
 
-Before the flop and on the flop the network plays. All along, the agent keeps the hands each side
-can hold: every action seen makes the hands that would take it more likely. On the turn and river it
-solves the rest of the hand for both ranges at once (`pokerengine.Solver`) and plays the balanced mix.
+Before the flop the network plays. All along, the agent keeps the hands each side
+can hold: every action seen makes the hands that would take it more likely. After the flop it
+solves the hand for both ranges at once (`pokerengine.Solver`) and plays the balanced mix. The turn and
+river are solved to the end; the flop stops where the turn is dealt and uses the values learned by
+`leaf.py`. Without that network (`--leaf`) the policy network also plays the flop.
 It never looks at the opponent's cards.
 
-The command plays the agent with search against the same network without it. Every deck is played
+The command plays the agent with search against the same network without it, or, with
+`--against-turn`, flop search against turn and river search. Every deck is played
 twice with the seats swapped, so luck of the cards cancels.
 """
 
@@ -28,7 +31,7 @@ from .net import OBS_KEYS, load, to_tensors
 
 COMBOS = np.array([(lo, hi) for hi in range(52) for lo in range(hi)], dtype=np.int64)   # solver order
 NAMES = [FOLD, CALL, RAISE]
-ROUNDS = {2: 80, 3: 200}   # solver rounds on the turn and river: about 2 s and 0.1 s on 8 quiet cores
+ROUNDS = {1: 60, 2: 80, 3: 200}   # solver rounds by street
 
 
 def combo(cards) -> int:
@@ -58,15 +61,20 @@ def band_of(kind: int, amount: int, obs: dict, hi: np.ndarray) -> int:
 
 
 class SearchAgent(NetAgent):
-    """`NetAgent` for heads-up tables with a solver on the turn and river.
+    """`NetAgent` for heads-up tables with a solver after the flop. `leaf` (`pokerengine.LeafNet`)
+    is needed to solve the flop itself.
 
     `doubt` is the share of play assumed to be random when reading actions, so that one surprising
     action never rules a hand out completely.
     """
 
-    def __init__(self, net, seat: int, device="cpu", seed=None, first_street=2, iterations=None, doubt=0.03):
+    def __init__(self, net, seat: int, device="cpu", seed=None, first_street=None, iterations=None, doubt=0.03,
+                 leaf=None):
         super().__init__(net, seat, device, seed)
-        self.first_street, self.iterations, self.doubt = first_street, iterations, doubt
+        if first_street == 1 and leaf is None:
+            raise ValueError("searching the flop needs a leaf network")
+        self.first_street = first_street or (1 if leaf else 2)
+        self.iterations, self.doubt, self.leaf = iterations, doubt, leaf
         self.solved = {}
         self.searches, self.seconds, self.slowest, self.fallbacks = 0, 0.0, 0.0, 0
 
@@ -135,7 +143,7 @@ class SearchAgent(NetAgent):
         found = self.solver.strategy(self.path) if self.solver else None
         if found is None:
             start = time.perf_counter()
-            self.solver = pokerengine.Solver(self.root, self.ranges, path=self.path)
+            self.solver = pokerengine.Solver(self.root, self.ranges, path=self.path, leaf=self.leaf)
             self.solver.run(self.iterations or ROUNDS[self.game.street])
             self.solved[self.spot] = self.solver
             found = self.solver.strategy(self.path)
@@ -172,10 +180,18 @@ def play(agents: list, deck: list, button: int, stack: int, bb: int) -> float:
     return game.expected_payoffs[0] / bb
 
 
+def _leaf(path):
+    if path is None:
+        return None
+    from .leaf import load_leaf
+    return load_leaf(path).engine()
+
+
 def _work(job: tuple) -> tuple:
-    model, seed, decks, stack, iterations, first_street = job
+    model, seed, decks, stack, iterations, first_street, leaf, against_turn = job
     torch.set_num_threads(1)
     net, _ = load(model)
+    values = _leaf(leaf)
     rng = np.random.default_rng(seed)
     pairs, searches, seconds, slowest, fallbacks = [], 0, 0.0, 0.0, 0
     for _ in range(decks):
@@ -184,8 +200,10 @@ def _work(job: tuple) -> tuple:
         shared = int(rng.integers(2 ** 31))      # both runs of a deck use the same luck
         total = 0.0
         for seat in (0, 1):
-            thinker = SearchAgent(net, seat, seed=[shared, seat], iterations=iterations, first_street=first_street)
-            plain = NetAgent(net, 1 - seat, seed=[shared, 1 - seat])
+            thinker = SearchAgent(net, seat, seed=[shared, seat], iterations=iterations, first_street=first_street,
+                                  leaf=values)
+            other = [shared, 1 - seat]
+            plain = SearchAgent(net, 1 - seat, seed=other, iterations=iterations) if against_turn else NetAgent(net, 1 - seat, seed=other)
             won = play([thinker, plain] if seat == 0 else [plain, thinker], deck, button, stack, 100)
             total += won if seat == 0 else -won
             searches += thinker.searches
@@ -196,11 +214,12 @@ def _work(job: tuple) -> tuple:
     return pairs, searches, seconds, slowest, fallbacks
 
 
-def match(model: str, decks=1000, workers=8, stack=100, iterations=None, first_street=2, seed=1, log=True) -> dict:
-    """Search against no search with the same network, `decks` decks played both ways round."""
+def match(model: str, decks=1000, workers=8, stack=100, iterations=None, first_street=None, seed=1, log=True,
+          leaf=None, against_turn=False) -> dict:
+    """Search against no search (or turn and river search) with the same network, `decks` decks played both ways round."""
     os.environ["RAYON_NUM_THREADS"] = "1"
     chunk = 10
-    jobs = [(model, [seed, k], chunk, stack, iterations, first_street) for k in range(max(decks // chunk, 1))]
+    jobs = [(model, [seed, k], chunk, stack, iterations, first_street, leaf, against_turn) for k in range(max(decks // chunk, 1))]
     pairs, searches, seconds, slowest, fallbacks, start = [], 0, 0.0, 0.0, 0, time.time()
     with mp.get_context("spawn").Pool(workers) as pool:
         for done, part in enumerate(pool.imap_unordered(_work, jobs), 1):
@@ -218,16 +237,20 @@ def match(model: str, decks=1000, workers=8, stack=100, iterations=None, first_s
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Search on the turn and river against the same network without it.")
+    parser = argparse.ArgumentParser(description="Search against the same network without it.")
     parser.add_argument("--model", required=True)
     parser.add_argument("--decks", type=int, default=1000, help="each is played twice, seats swapped")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--stack", type=int, default=100, help="in big blinds")
     parser.add_argument("--iterations", type=int, default=None, help=f"solver rounds; default {ROUNDS} by street")
-    parser.add_argument("--first-street", type=int, default=2, choices=(2, 3), help="2 = turn and river, 3 = river only")
+    parser.add_argument("--first-street", type=int, default=None, choices=(1, 2, 3),
+                        help="1 = flop on (needs --leaf), 2 = turn and river, 3 = river only")
+    parser.add_argument("--leaf", default=None, help="network from pokerStats.learn.leaf; adds search on the flop")
+    parser.add_argument("--against-turn", action="store_true", help="the opponent searches the turn and river too")
     parser.add_argument("--seed", type=int, default=1)
     opts = parser.parse_args()
-    match(opts.model, opts.decks, opts.workers, opts.stack, opts.iterations, opts.first_street, opts.seed)
+    match(opts.model, opts.decks, opts.workers, opts.stack, opts.iterations, opts.first_street, opts.seed,
+          leaf=opts.leaf, against_turn=opts.against_turn)
 
 
 if __name__ == "__main__":

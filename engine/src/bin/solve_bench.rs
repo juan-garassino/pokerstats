@@ -11,7 +11,7 @@ fn main() {
         while s.street < 2 {
             s.apply(Action::CheckCall).unwrap();
         }
-        let mut solver = Solver::new(&s, [&all, &all], &menu, &[]).unwrap();
+        let mut solver = Solver::new(&s, [&all, &all], &menu, &[], None).unwrap();
         let mut spent = 0.0;
         print!("pot {:3} BB:", 2 * raise / 100);
         for rounds in [40, 40, 80, 80] {

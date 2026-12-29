@@ -3,6 +3,7 @@
 pub mod eval;
 pub mod game;
 pub mod sim;
+pub mod flop;
 pub mod solve;
 
 #[cfg(feature = "python")]

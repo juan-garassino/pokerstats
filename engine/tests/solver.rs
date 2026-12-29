@@ -1,6 +1,9 @@
 //! Solver checks: a river spot with a known exact answer, brute-force payoffs, and convergence.
 
+use std::sync::Arc;
+
 use pokerengine::eval::evaluate;
+use pokerengine::flop::{Flop, LeafNet, INPUTS};
 use pokerengine::game::{Action, State};
 use pokerengine::parse_card;
 use pokerengine::sim::{deal, Rng};
@@ -59,7 +62,7 @@ fn river_bluffing_matches_the_exact_solution() {
     let air = ["7d 6d", "7h 6h"];
     let bettor = range(&[nuts[0], nuts[1], air[0], air[1]]);
     let catcher = range(&["Qc Kc", "Ks Qs"]);
-    let mut solver = Solver::new(&s, [&catcher, &bettor], &menu(&[]), &[]).unwrap();
+    let mut solver = Solver::new(&s, [&catcher, &bettor], &menu(&[]), &[], None).unwrap();
     solver.run(3000);
 
     let index = |h: &str| combo_index(cards(h)[0], cards(h)[1]);
@@ -93,7 +96,7 @@ fn checked_down_value_matches_brute_force() {
                 r[combo_index(d[0], d[1])] = 0.1 + rng.below(100) as f32;
             }
         }
-        let mut solver = Solver::new(&s, [&ranges[0], &ranges[1]], &menu(&[]), &[]).unwrap();
+        let mut solver = Solver::new(&s, [&ranges[0], &ranges[1]], &menu(&[]), &[], None).unwrap();
         solver.run(200);
 
         let (mut won, mut weight) = (0f64, 0f64);
@@ -135,7 +138,7 @@ fn full_ranges_converge_on_river_and_turn() {
     let all = vec![1f32; COMBOS];
     for (street, rounds) in [(3, 200), (2, 100)] {
         let s = spot("Qs 9h 6d 3c Jh", street, 200);
-        let mut solver = Solver::new(&s, [&all, &all], &menu(&[0.5, 1.0]), &[]).unwrap();
+        let mut solver = Solver::new(&s, [&all, &all], &menu(&[0.5, 1.0]), &[], None).unwrap();
         solver.run(10);
         let early = solver.exploitability();
         solver.run(rounds - 10);
@@ -150,7 +153,7 @@ fn odd_sizes_already_played_are_in_the_tree() {
     let all = vec![1f32; COMBOS];
     let s = spot("Qs 9h 6d 3c Jh", 3, 200);
     let path = [Action::RaiseTo(37), Action::RaiseTo(111)];
-    let mut solver = Solver::new(&s, [&all, &all], &menu(&[0.5]), &path).unwrap();
+    let mut solver = Solver::new(&s, [&all, &all], &menu(&[0.5]), &path, None).unwrap();
     solver.run(5);
     let (seat, actions, p) = solver.strategy(&path).unwrap();
     assert_eq!(seat, 1);
@@ -158,4 +161,58 @@ fn odd_sizes_already_played_are_in_the_tree() {
     let total: f32 = (0..actions.len()).map(|a| p[a * COMBOS + aces]).sum();
     assert!((total - 1.0).abs() < 1e-4);
     assert!(solver.strategy(&[Action::RaiseTo(38)]).is_none());
+}
+
+/// A leaf network with all weights zero says every hand is worth its all-in odds.
+fn plain_leaf() -> Option<Arc<LeafNet>> {
+    let layer = |i: usize, o: usize| (vec![0f32; i * o], vec![0f32; o]);
+    Some(Arc::new(LeafNet::new(8, [layer(INPUTS, 8), layer(8, 8), layer(8, 1)]).unwrap()))
+}
+
+#[test]
+fn flop_odds_match_brute_force() {
+    let board = cards("Th 9d 4c");
+    let flop = Flop::new(&board);
+    let live: Vec<u8> = (0..52).filter(|c| !board.contains(c)).collect();
+    let mut hands = Vec::new();
+    for hi in 1..live.len() {
+        for lo in 0..hi {
+            hands.push([live[lo], live[hi]]);
+        }
+    }
+    let mut rng = Rng::new(5);
+    for _ in 0..30 {
+        let (a, b) = (rng.below(1176) as usize, rng.below(1176) as usize);
+        let mut used = [hands[a], hands[b]].concat();
+        used.sort_unstable();
+        used.dedup();
+        let mut net = 0i64;
+        if used.len() == 4 {
+            for t in live.iter().filter(|c| !used.contains(c)) {
+                for r in live.iter().filter(|c| *c < t && !used.contains(c)) {
+                    let score = |h: [u8; 2]| evaluate(&[h[0], h[1], board[0], board[1], board[2], *t, *r]) as i64;
+                    net += (score(hands[a]) - score(hands[b])).signum();
+                }
+            }
+        }
+        assert!((flop.equity[a * flop.n + b] - net as f32 / 990.0).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn flop_search_converges_and_values_hands_by_odds_without_a_trained_leaf() {
+    let all = vec![1f32; COMBOS];
+    let s = spot("Qs 9h 6d 3c Jh", 1, 200);
+    assert!(Solver::new(&s, [&all, &all], &menu(&[0.5]), &[], None).is_err());
+    let mut solver = Solver::new(&s, [&all, &all], &menu(&[0.5, 1.0]), &[], plain_leaf()).unwrap();
+    solver.run(10);
+    let early = solver.exploitability();
+    solver.run(90);
+    let late = solver.exploitability();
+    assert!(late < early && late > -0.05 && late < 1.0, "{early} then {late} chips of a 100 pot");
+    // A set of queens is worth far more than seven-deuce, and what one seat wins the other loses.
+    let (a, b) = (solver.values(0), solver.values(1));
+    let index = |h: &str| combo_index(cards(h)[0], cards(h)[1]);
+    assert!(a[index("Qc Qd")] > 40.0 && a[index("7c 2h")] < -10.0);
+    assert!((a.iter().sum::<f32>() + b.iter().sum::<f32>()).abs() / 1176.0 < 0.5);
 }
