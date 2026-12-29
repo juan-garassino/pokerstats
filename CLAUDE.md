@@ -81,6 +81,7 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   (`pool_fraction` > 0 would add past versions; off by default). Exploration and learning rate fall over the run.
   `--all-formats` adds antes, 5-300 BB stacks, prize money, and tables where some seats are the current network
   with a habit (`style_share`); their play is not learned from.
+  Exploration above about 0.02 made a strong network worse within minutes; `--pot-scale 0.5` helped (see `docs/PLAN.md`).
 - `envs.py` — `MixedEnv`: tables of different sizes (2-9 players) stepped in one batch, so one
   network trains on every size. `Config.players` is an int or a list; `DEFAULT_MIX` sets the shares.
 - `evaluate.py` — `versus_simple` (always-call, random, another net), `versus_bots`, `probe`, `report`.
@@ -96,6 +97,8 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `search.py` — `SearchAgent`: the network plays preflop and flop while both sides' ranges are tracked;
   streets that begin with two players are solved from the turn on (from the flop with `--leaf`). The CLI plays it against the same network without search:
   `python -m pokerStats.learn.search --model CHECKPOINT --decks 2000 [--players 6] [--first-street 3]`.
+- `think.py` — learning from its own thinking: self-play with solved turns and rivers, saved as lessons (all hands of
+  the range at once); `train --thoughts FOLDER` adds them to training.
 - `leaf.py` — the small network that values hands at the end of the flop, learned from solved turns (`collect`, `train`).
 - `tournament.py` — whole single-table tournaments between two networks. `scripts/exam_formats.py NEW OLD` compares
   two networks at every table size and format.

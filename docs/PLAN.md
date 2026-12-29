@@ -4,14 +4,20 @@
 - Search on the turn and river works: +22.0 ± 7.7 BB/100 against the same network without it.
 - Against Slumbot with search: +13.3 ± 26.2 over 3,999 hands. Promising, not proven.
 - A cash-only run with more exploration (`checkpoints/self1.pt`, 27M hands) was behind the old network after 3 hours: -23 BB/100 heads-up, -21 at 6 players. It was stopped to train every format instead.
-- Running since 15:09 on 29 December, 10 hours: one network for everything (`checkpoints/all_formats.pt`), started from `self1.pt`: 2 to 9 players, antes, 5 to 300 big blinds, prize money, and opponents with habits.
+- That first all-formats run was stopped after 46 minutes: too much exploration made it worse. Four short trials (1.3M hands each, from `all_sizes_9.pt`) showed it. Scores against `all_sizes_9.pt` in BB/100, for cash heads-up / cash 6 players / prize money 6 players:
+  - exploration 0.035: -11.0 ± 3.0 / -7.8 ± 2.2 / -8.7 ± 0.9
+  - exploration 0.005: +8.5 ± 2.6 / +3.5 ± 1.8 / +1.0 ± 0.8
+  - exploration 0.005, advantages divided by the root of the pot: +8.6 ± 2.5 / +3.5 ± 1.9 / +2.2 ± 0.7
+  - **exploration 0.015, same division: +10.3 ± 2.5 / +3.2 ± 1.8 / +3.6 ± 0.7** (chosen)
+- Running since 16:21 on 29 December, 10 hours, with the chosen settings: `checkpoints/healthy.pt`, watched by `scripts/referee.py` (`healthy_referee.log`; strongest version in `healthy_best.pt`).
+- Learning from solved hands (`pokerStats/learn/think.py`) is built and tested; lessons are being collected for a trial.
 - Built and tested: antes (60,000 hands identical to PokerKit), prize money, memory of players, tournaments, flop search, and search at any table size once two players are left.
 - Search at 6 players, river only, once two are left: +10.1 ± 4.2 BB/100 against no search over 24,000 hands.
 - Being measured: flop search against turn and river search; turn and river search at 6 players.
 
 ## 1. Read the new run
-- Continue it after a stop: `make train-more RUN=checkpoints/all_formats.pt`. Progress: `checkpoints/all_formats.log`.
-- Compare old and new in every format: `python scripts/exam_formats.py checkpoints/all_formats.pt models/all_sizes_9.pt`.
+- Continue it after a stop: `make train-more RUN=checkpoints/healthy.pt`. Progress: `checkpoints/healthy.log`.
+- Compare old and new in every format: `python scripts/exam_formats.py checkpoints/healthy.pt models/all_sizes_9.pt`.
 - **Pass:** it clearly beats the old network and is harder to exploit. If not, keep the old one and change the exploration, not the hours.
 
 ## 2. Finish search, heads-up

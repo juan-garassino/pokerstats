@@ -131,6 +131,8 @@ class SearchAgent(NetAgent):
 
     def _read_street(self):
         """Update both ranges for a finished street from its solved strategy."""
+        if self.seat not in self.live:       # already folded: nothing left to decide
+            return
         for k, action in enumerate(self.path):
             found = self.solver.strategy(self.path[:k]) if self.solver else None
             if found is None or action not in found[1]:
