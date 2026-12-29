@@ -46,6 +46,7 @@ class Config:
     entropy: float = 0.05        # exploration bonus at the start of training ...
     entropy_final: float = 0.01  # ... and at the end (linear in between)
     value_coef: float = 0.5
+    pot_scale: float = 0.0       # divide each decision's advantage by pot ** this, so small pots count too
     pool_fraction: float = 0.0   # optional share of tables against a past version (0 = only its current self)
     station_fraction: float = 0.0   # optional share of tables against a player who always check/calls
     pool_size: int = 8
@@ -157,7 +158,7 @@ class Trainer:
         env.reset()
         env.encode()  # clears results left over from the previous rollout
         store = {key: [] for key in OBS_KEYS}
-        masks, actions, logps, values, valids = [], [], [], [], []
+        masks, actions, logps, values, valids, pots = [], [], [], [], [], []
         room = cfg.steps + 400   # generous bound on how long the last hands take to play out
         reward_arr = np.zeros((room, T), dtype=np.float32)
         next_arr = np.full((room, T), -1, dtype=np.int64)
@@ -200,6 +201,7 @@ class Trainer:
             for key in OBS_KEYS:
                 store[key].append(obs[key])
             masks.append(mask)
+            pots.append(obs["pot"] + obs["to_call"])
             actions.append(action)
             logps.append(logp)
             values.append(value)
@@ -226,9 +228,10 @@ class Trainer:
 
         valid = np.stack(valids)
         batch = {key: np.stack(store[key])[valid] for key in OBS_KEYS}
+        scale = np.maximum(np.stack(pots)[valid] / cfg.bb, 1.0) ** cfg.pot_scale
         batch.update(
             mask=np.stack(masks)[valid], action=np.stack(actions)[valid], logp=np.stack(logps)[valid],
-            adv=adv[valid], ret=(adv + value_arr)[valid],
+            adv=adv[valid] / scale.astype(np.float32), ret=(adv + value_arr)[valid], adv_raw=adv[valid],
         )
         self.hands += hands
         self.decisions += int(valid.sum())
@@ -246,7 +249,10 @@ class Trainer:
         adv_all = torch.from_numpy(batch["adv"])
         data["adv"] = (adv_all - adv_all.mean()) / (adv_all.std() + 1e-8)
 
-        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "n": 0}
+        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "n": 0}
+        # Share of the results the value estimate explained before this update.
+        guess = batch["ret"] - batch["adv_raw"]
+        explained = 1 - np.var(batch["adv_raw"]) / max(np.var(guess + batch["adv_raw"]), 1e-8)
         for _ in range(cfg.epochs):
             order = torch.randperm(size)
             for start in range(0, size, cfg.minibatch):
@@ -270,6 +276,9 @@ class Trainer:
                 stats["policy"] += -surrogate.mean().item()
                 stats["value"] += value_loss.item()
                 stats["entropy"] += entropy.item()
+                with torch.no_grad():
+                    stats["change"] += ((ratio - 1) - (logp - mb["logp"])).mean().item()   # KL from the old policy
+                    stats["clipped"] += ((ratio - 1).abs() > cfg.clip).float().mean().item()
                 stats["n"] += 1
 
         self.updates += 1
@@ -277,7 +286,7 @@ class Trainer:
             self.pool.append(self._frozen())
             self.pool = self.pool[-cfg.pool_size:]
         n = max(stats.pop("n"), 1)
-        return {k: v / n for k, v in stats.items()}
+        return {"explained": float(explained), **{k: v / n for k, v in stats.items()}}
 
     def train(self, updates: int = 0, minutes: float = 0.0, log_every: int = 10, on_log=None):
         """Train for a number of updates and/or a time budget, whichever is given (both: first hit)."""
@@ -302,6 +311,7 @@ class Trainer:
                 hands_at_log, time_at_log = self.hands, time.time()
                 print(f"update {self.updates:5d} | {self.hands / 1e6:7.2f}M hands | {rate:7.0f} hands/s | "
                       f"entropy {stats['entropy']:.3f} | value loss {stats['value']:.4f} | "
+                      f"explained {stats['explained']:.0%} | change {stats['change']:.4f} | clipped {stats['clipped']:.0%} | "
                       f"{elapsed / 60:5.1f} min", flush=True)
                 if on_log:
                     on_log(self)

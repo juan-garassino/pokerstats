@@ -99,6 +99,9 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `leaf.py` — the small network that values hands at the end of the flop, learned from solved turns (`collect`, `train`).
 - `tournament.py` — whole single-table tournaments between two networks. `scripts/exam_formats.py NEW OLD` compares
   two networks at every table size and format.
+- `scripts/referee.py` — scores a run against a reference network while it trains, keeps the strongest version
+  (`*_best.pt`) and stops the run after two clear losses in a row. Use it for every long run. The training log's
+  `explained` (share of results the value estimate predicts), `change` (KL per update) and `clipped` show its health.
 - `slumbot.py` — heads-up match against Slumbot's public API:
   `python -m pokerStats.learn.slumbot --model CHECKPOINT --hands 2000 [--search]`.
 - `train.py` — CLI: `make train-mini`, or `python -m pokerStats.learn.train --players 2 --minutes 30`.
