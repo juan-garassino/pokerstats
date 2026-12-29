@@ -1,0 +1,64 @@
+"""Learning from solved hands."""
+import numpy as np
+import torch
+
+from pokerStats.learn import think
+from pokerStats.learn.net import PokerNet
+from pokerStats.learn.selfplay import Config, Trainer
+
+torch.set_num_threads(1)
+
+
+def calling_net():
+    torch.manual_seed(0)
+    net = PokerNet(32, 1)
+    with torch.no_grad():
+        net.policy[-1].bias[1] = 4.0
+    return net
+
+
+def solved(count=12):
+    rng, found = np.random.default_rng(0), []
+    while len(found) < count:
+        found += think.one_hand(calling_net(), rng, first_street=3, iterations=20)
+    return found
+
+
+def test_lessons_are_legal_and_hold_no_dealt_cards():
+    for one in solved():
+        np.testing.assert_allclose(one["target"].sum(axis=1), 1, atol=1e-3)
+        assert (one["target"][~one["mask"]] < 1e-6).all()
+        assert not (one["hole"][:, :, None] == one["board"][:, None, :]).any()
+        assert (one["board"] >= 0).all() and "opp_hole" not in one
+
+
+def test_training_moves_the_network_towards_the_solver(tmp_path):
+    found = solved(30)
+    np.savez(tmp_path / "a.npz", **{k: np.concatenate([f[k] for f in found]) for k in found[0]})
+    trainer = Trainer(Config(tables=32, steps=8, width=32, blocks=1, minibatch=512, device="cpu", thought_coef=5.0, lr=3e-3))
+    trainer.thoughts = think.Thoughts(str(tmp_path))
+    assert trainer.thoughts.refresh() == 30 * think.HANDS
+    exam = trainer.thoughts.batch(1024, "cpu")
+    with torch.no_grad():
+        before = float(think.distance(trainer.net, exam))
+    trainer.train(updates=15)
+    with torch.no_grad():
+        after = float(think.distance(trainer.net, exam))
+    assert after < 0.8 * before
+
+
+def test_new_files_are_picked_up_and_old_lessons_make_room(tmp_path):
+    one = {k: np.zeros((10, 2)) for k in ("hole", "target")}
+    thoughts = think.Thoughts(str(tmp_path), keep=15)
+    for name in "abc":
+        np.savez(tmp_path / f"{name}.npz", **one)
+        count = thoughts.refresh()
+    assert count == 15 and thoughts.refresh() == 15 and len(thoughts.parts) == 3
+
+
+def test_a_minute_of_thinking_writes_files(tmp_path):
+    from pokerStats.learn.net import save
+    path = str(tmp_path / "net.pt")
+    save(calling_net(), path)
+    assert think.think(path, str(tmp_path / "out"), minutes=0.15, workers=1, turn_share=0.0) > 0
+    assert list((tmp_path / "out").glob("*.npz"))

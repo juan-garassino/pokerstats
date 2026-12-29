@@ -46,6 +46,7 @@ class Config:
     entropy: float = 0.05        # exploration bonus at the start of training ...
     entropy_final: float = 0.01  # ... and at the end (linear in between)
     value_coef: float = 0.5
+    thought_coef: float = 0.5    # weight of copying the solver, when there are solved decisions
     pot_scale: float = 0.0       # divide each decision's advantage by pot ** this, so small pots count too
     pool_fraction: float = 0.0   # optional share of tables against a past version (0 = only its current self)
     station_fraction: float = 0.0   # optional share of tables against a player who always check/calls
@@ -86,6 +87,7 @@ class Trainer:
         self.pool: list = []
         self.target = None           # a frozen network to exploit: every table is one learner seat against it
         self.entropy = cfg.entropy
+        self.thoughts = None         # solved decisions to learn from (`think.Thoughts`)
         self.updates = 0
         self.hands = 0
         self.decisions = 0
@@ -249,7 +251,10 @@ class Trainer:
         adv_all = torch.from_numpy(batch["adv"])
         data["adv"] = (adv_all - adv_all.mean()) / (adv_all.std() + 1e-8)
 
-        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "n": 0}
+        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "n": 0}
+        lessons = self.thoughts.refresh() if self.thoughts else 0
+        if lessons:
+            from .think import distance
         # Share of the results the value estimate explained before this update.
         guess = batch["ret"] - batch["adv_raw"]
         explained = 1 - np.var(batch["adv_raw"]) / max(np.var(guess + batch["adv_raw"]), 1e-8)
@@ -268,6 +273,10 @@ class Trainer:
                 entropy = -(probs * logp_all.clamp(min=-30)).sum(dim=1).mean()
                 value_loss = torch.nn.functional.smooth_l1_loss(value, mb["ret"])
                 loss = -surrogate.mean() + cfg.value_coef * value_loss - self.entropy * entropy
+                if lessons:
+                    gap = distance(self.net, self.thoughts.batch(cfg.minibatch // 2, dev))
+                    loss = loss + cfg.thought_coef * gap
+                    stats["copying"] += gap.item()
 
                 self.opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -312,7 +321,8 @@ class Trainer:
                 print(f"update {self.updates:5d} | {self.hands / 1e6:7.2f}M hands | {rate:7.0f} hands/s | "
                       f"entropy {stats['entropy']:.3f} | value loss {stats['value']:.4f} | "
                       f"explained {stats['explained']:.0%} | change {stats['change']:.4f} | clipped {stats['clipped']:.0%} | "
-                      f"{elapsed / 60:5.1f} min", flush=True)
+                      + (f"from solver {stats['copying']:.3f} | " if self.thoughts else "")
+                      + f"{elapsed / 60:5.1f} min", flush=True)
                 if on_log:
                     on_log(self)
             if finished:
