@@ -31,3 +31,13 @@ def test_a_network_that_always_calls_fails_the_right_skills():
 def test_picking_the_same_hands():
     w, right = np.ones(4), np.array([0., 0, 1, 1])
     assert skills.picking([(w, right, right)]) > .99 and skills.picking([(w, 1 - right, right)]) < -.99
+
+
+def test_the_turn_counts_draws_apart():
+    net = PokerNet(32, 1)
+    with torch.no_grad():
+        net.policy[-1].bias[1] = 12.0
+    spot = {"stacks": [800, 800], "deck": [0, 5, 10, 15, 20, 24, 32, 39, 40], "button": 0, "actions": [[1, 0]] * 6}
+    found = skills.examine(net, spot, street=2)[0]
+    assert found["bets a draw"][0] > 0 and found["bets a draw"][1] < .01 * found["bets a draw"][0]
+    assert found["bets a draw"][2] > 0 and "bets a draw" not in skills.examine(net, spot)[0]
