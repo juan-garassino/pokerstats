@@ -38,15 +38,17 @@ Keep the computer plugged in and awake (`caffeinate -is`). To stop a run, stop t
 | Question | Result | Target |
 |---|---|---|
 | Against the old best, cash, 2 to 9 players | +13.1, +8.5, +8.7, +8.6, +9.8, +4.9, +4.3, +3.3 (± 3.6 falling to ± 2.2) | keeps growing |
-| Against the old best, prize money, 2 / 6 players | +13.1 ± 1.8 / +5.8 ± 1.0 | keeps growing |
-| Left behind before the flop, 6 players | 51 ± 13 BB/100 (`taught_9`: 202 ± 15) | under 20 |
+| Against the old best, prize money, 2 / 6 / 9 players | +13.1 ± 1.8 / +5.8 ± 1.0 / +6.2 ± 0.9 | keeps growing |
+| Whole tournaments against the old best, 6 / 9 players | +3.2% ± 1.5 / +7.8% ± 1.2 of a buy-in | keeps growing |
+| Left behind before the flop, 2 / 6 / 9 players | 18 ± 2 / 51 ± 13 / 25 ± 19 BB/100 (`taught_9` at 6: 202 ± 15) | under 20 |
+| Thinking ahead before the flop and with 3+ players, 6 players, against its own network | **+62 ± 15 BB/100** over 6,349 hands | also against a different network |
 | River leak (perfect opponent, 200 spots) | 10.2% of the pot (`taught_9`: 10.5%) | under 10% |
 | Turn leak (48 spots) | not measured yet (`taught_9`: 23.3%) | under 25% and falling |
 | Slumbot, 2 players, with search (network `taught_9`) | +16.5 ± 29.6 less card luck, −28.9 ± 28.9 raw, 3,827 hands: about level | clear win over 25,000 hands |
 | Strong human players | not tried | clear win at 2, 6 and 9 players |
 
 On the river its habits are close to balanced play: it bluffs weak hands 37% of the time (balanced 29%), catches bluffs 42% (43%), and re-raises a raise with a very strong hand 90% (100%).
-**So: clearly better than everything before it, roughly level with Slumbot, and nothing yet that proves professional or superhuman play.**
+**So: clearly better than everything before it, about level with Slumbot, and nothing yet that proves professional or superhuman play.**
 
 ## What was holding it back, and what fixed it
 
@@ -79,7 +81,8 @@ they only remove luck (average zero over a hand) or if they fade out. Behaviour 
    Whether that was the passing cost of exploring or a bad recipe is not known. So: `make train-more EXTRA="--options 0.005"` with the usual low exploration, to the end, against the same run without it;
    then `--later-carry 0.3` on its own. Goal: under 20 BB/100 in the preflop exam at 6 players without losing matches. Check 2 and 9 players too.
 2. **Turn leak:** more and more varied solved turns. The turn is the weakest street that we can measure.
-3. **Does thinking ahead win more?** `imagine.py` is built and tested (0.5 s per decision) but unproven: the first comparisons were still too short to tell (+21 ± 116 BB/100 over 146 hands). Run `scripts/ahead.py` for longer, against the network itself and against `all_sizes_9`. If it wins against itself **and** a different network, turn its answers into lessons as `think.py` does with the solver's. That is the AlphaZero loop for
+3. **Learn from thinking ahead: the AlphaZero loop for full tables.** `imagine.py` wins +62 ± 15 BB/100 at 6 players against its own network (0.5 s per decision). First repeat it against a different network
+   (`uv run --no-sync python -m scripts.ahead --minutes 60`, which plays `all_sizes_9`) and at 2 and 9 players: part of the gain may be that it knows exactly how its opponents, copies of itself, will answer. If it wins against itself **and** a different network, turn its answers into lessons as `think.py` does with the solver's. That is the AlphaZero loop for
    play before the flop and for full tables. If it does not, look first at `firmness` and the number of imagined deals.
 4. **Ranges as inputs:** telling the network what both sides can hold brought it 17% closer to balanced play on new rivers. It needs exact tracking during training, about half the speed: now affordable.
 5. **A bigger network** once there are several times more lessons.

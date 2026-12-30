@@ -1,7 +1,7 @@
 """Keeps a running average of a network while it trains. Self-play tends to circle around good play;
 the average sits nearer the middle and was stronger than the latest version in tests.
 
-    python scripts/average.py --run checkpoints/x.pt --pid 1234     # writes checkpoints/x_avg.pt
+    python -m scripts.average --run checkpoints/x.pt --pid 1234     # writes checkpoints/x_avg.pt
 """
 import argparse
 import time

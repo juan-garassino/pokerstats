@@ -104,7 +104,7 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `skills.py` — skills exam (`make skills MODEL=...`): how often a network bluffs, traps, catches bluffs and folds on the river,
   how often balanced play does, and what the difference costs. Every new network takes it, with `leaks.py` and matches.
 - `imagine.py` — thinking ahead where the solver cannot go (before the flop, three or more players): deals the others hands from how they
-  played, tries every option, leans towards what earned more. `SearchAgent(worlds=128)`; cash games only, off by default.
+  played, tries every option, leans towards what earned more. `SearchAgent(worlds=128)`; cash games only, off by default. +62 ± 15 BB/100 at 6 players against its own network.
 - `preflop.py` — exam for play before the flop (`make preflop MODEL=...`): real spots replayed with every option on the same cards; says what
   better choices would have earned and whether the network ever tries them. `train --options 0.005` keeps every option tried, fading out.
 - `critic.py` — the judge (`train --judge`): a value for every action and seat, for less noisy lessons.

@@ -1,6 +1,6 @@
 """Matches between two networks, for cash and for prize money, at 2, 6 and 9 players. Takes a few minutes.
 
-    python scripts/duel.py NEW.pt OLD.pt
+    python -m scripts.duel NEW.pt OLD.pt
 """
 import sys
 from multiprocessing import get_context

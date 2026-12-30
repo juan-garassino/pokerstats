@@ -1,6 +1,6 @@
 """Does one network play every format better than another? Prints one line per check.
 
-    python scripts/exam_formats.py NEW OLD
+    python -m scripts.exam_formats NEW OLD
 """
 import sys
 from multiprocessing import get_context

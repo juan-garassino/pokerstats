@@ -1,6 +1,6 @@
 """What thinking ahead (`pokerStats/learn/imagine.py`) is worth: the same cards and seats played with it and without it.
 
-    python scripts/ahead.py --model A.pt --against B.pt --players 6 --minutes 60
+    python -m scripts.ahead --model A.pt --against B.pt --players 6 --minutes 60
 
 Test against the network itself and against a different one: only beating yourself proves little. The solver is switched off here,
 so the difference comes from thinking ahead alone. About ±15 BB/100 needs some 9,000 hands.

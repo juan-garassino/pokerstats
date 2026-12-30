@@ -85,11 +85,11 @@ skills:
 
 # A match between two networks: make duel MODEL=new.pt AGAINST=old.pt
 duel:
-	uv run --no-sync python scripts/duel.py $(or $(MODEL),models/quiet_9.pt) $(or $(AGAINST),models/all_sizes_9.pt)
+	uv run --no-sync python -m scripts.duel $(or $(MODEL),models/quiet_9.pt) $(or $(AGAINST),models/all_sizes_9.pt)
 
 # Scores RUN every 30 minutes while it trains and keeps its strongest version; start it beside train-more
 referee:
-	uv run --no-sync python -u scripts/referee.py --run $(RUN:.pt=_avg.pt) --reference models/all_sizes_9.pt --every 30 --floor -15 \
+	uv run --no-sync python -u -m scripts.referee --run $(RUN:.pt=_avg.pt) --reference models/all_sizes_9.pt --every 30 --floor -15 \
 		--spots models/river_spots.json --pid $$(pgrep -f "[l]earn.train.*--out $(RUN)" | tail -1)
 
 # Training speed of this computer, in hands per second (3 minutes; TABLES=8192 to try more tables at once)

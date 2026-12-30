@@ -1,7 +1,7 @@
 """Watches a training run: scores it against a reference network, keeps the strongest version, and
 stops the run if it is clearly losing ground.
 
-    python scripts/referee.py --run checkpoints/x.pt --reference models/all_sizes_9.pt --every 30 --pid 1234
+    python -m scripts.referee --run checkpoints/x.pt --reference models/all_sizes_9.pt --every 30 --pid 1234
 """
 import argparse
 import json

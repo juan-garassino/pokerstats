@@ -156,4 +156,4 @@ Still to do: long Slumbot match, larger network on a GPU, search at decision tim
   decisions about five times clearer to learn from. Same start, same 100 minutes: it gained more than the old reward in all five matches.
 - **Options had died out.** The network almost never re-raised a re-raise, and learning from play alone cannot bring back something it never tries. That cost about 200 BB/100 at 6 players.
   A push that keeps every option tried, and fades out during the run, brought them back.
-- **Thinking ahead before the flop and with three or more players** (`imagine.py`) is built and tested, but not yet shown to win more.
+- **Thinking ahead before the flop and with three or more players** (`imagine.py`) is built and wins +62 ± 15 BB/100 at 6 players against its own network; not yet tested against a different one.

@@ -13,7 +13,7 @@ from 2 to 9 players, for cash or for prize money, with any bet size.
    with most of the card luck taken out.
 3. **Learning from its own thinking** (`think.py`): hands from self-play that get down to two players are solved for both sides at once, and the network learns the answers.
 4. **Thinking at the table** (`search.py`): it keeps track of the hands each player can hold, judged only by how they have played, and solves the rest of the hand before it acts.
-   `imagine.py` does this before the flop and with three or more players; it is new and not yet proven.
+   `imagine.py` does this before the flop and with three or more players; it is new, and so far tested only against its own network.
 
 The player never sees anybody else's cards. Bots, older versions and [Slumbot](https://www.slumbot.com) are only used as tests, never for training.
 
@@ -55,8 +55,8 @@ Every new network takes all of these. Beating our own older networks is not enou
 | `make preflop MODEL=new.pt` | What would better choices before the flop have earned? |
 | `uv run --no-sync python -m pokerStats.learn.leaks --models new.pt old.pt` | How much of the pot does a perfect opponent win on the river? Add `--street turn --count 48` for the turn |
 | `make skills MODEL=new.pt` | Does it bluff, trap, catch bluffs and fold as balanced play would? |
-| `uv run --no-sync python scripts/exam_formats.py new.pt old.pt` | Every table size and format, and whole tournaments |
-| `uv run --no-sync python scripts/ahead.py --model new.pt` | What is thinking ahead before the flop and with 3+ players worth? |
+| `uv run --no-sync python -m scripts.exam_formats new.pt old.pt` | Every table size and format, and whole tournaments |
+| `uv run --no-sync python -m scripts.ahead --model new.pt` | What is thinking ahead before the flop and with 3+ players worth? |
 | `uv run --no-sync python -m pokerStats.learn.slumbot --model new.pt --hands 2000 --search --leaf models/leaf.pt` | How does it do against Slumbot, with 2 players? Needs internet |
 
 ## Layout

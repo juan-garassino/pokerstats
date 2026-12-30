@@ -49,12 +49,15 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 - Preflop exam, 6 players, averaged networks: `taught_9` 202 ± 15, third run 51 ± 13, fourth run after 50 minutes 36 ± 12 (nothing measurable left in untried options). Compare averaged
   networks only: the raw network of the fourth run gives 128, because it is being pushed to explore.
 - **`models/quiet_9.pt` is the third run after 100 minutes, the best network.** Exam against `all_sizes_9.pt`: cash +13.1 ± 3.6, +8.5 ± 3.2, +8.7 ± 3.1, +8.6 ± 2.8, +9.8 ± 2.6, +4.9 ± 2.4, +4.3 ± 2.2,
-  +3.3 ± 2.3 at 2 to 9 players; 5-20 BB stacks +10.8 ± 0.8 / +1.6 ± 0.5 / +1.0 ± 0.5 and 200-300 BB +20.6 ± 5.4 / +8.6 ± 3.6 / +9.4 ± 3.3 at 2 / 6 / 9; prize money +13.1 ± 1.8 / +5.8 ± 1.0 at 2 / 6.
+  +3.3 ± 2.3 at 2 to 9 players; 5-20 BB stacks +10.8 ± 0.8 / +1.6 ± 0.5 / +1.0 ± 0.5 and 200-300 BB +20.6 ± 5.4 / +8.6 ± 3.6 / +9.4 ± 3.3 at 2 / 6 / 9; prize money +13.1 ± 1.8 / +5.8 ± 1.0 / +6.2 ± 0.9 at 2 / 6 / 9;
+  whole tournaments +3.2% ± 1.5 at 6 players and +7.8% ± 1.2 at 9. Preflop exam: 18 ± 2 / 51 ± 13 / 25 ± 19 BB/100 left behind at 2 / 6 / 9 players.
+  Remembering opponents adds +6.5 ± 5.3 (fold too much), +47.7 ± 6.3 (call too much), +14.3 ± 8.1 (raise too much) with 2 players.
 - River leak on 200 spots: `taught_9` 10.5%, `quiet_9` 10.2% (-0.3 ± 0.2), fourth run 9.1% (-1.4 ± 0.3). Turn leak on 48 spots: not measured yet (`taught_9`: 23.3%).
 - **The fourth run** (12:18 to 13:25, from `quiet_9`: `--later-carry 0.3`, `--options 0.005`, entropy 0.01 to 0.005) was stopped at 65 of 320 minutes to change computers, before the push had faded.
   Its average lost every match against `quiet_9`: cash -2.9 ± 2.3 / -4.1 ± 1.7 / -7.1 ± 1.4, prize money -0.8 ± 1.2 / -2.6 ± 0.7 / -2.5 ± 0.6 at 2 / 6 / 9 players. It was not kept in `models/`.
 - **Slumbot with flop search** (`taught_9`): +16.5 ± 29.6 BB/100 less card luck, -28.9 ± 28.9 raw, 3,827 hands. A draw.
-- Thinking ahead before the flop and with 3+ players (`imagine.py`): built and tested, 0.5 s per decision. the first comparisons were still too short to tell (+21 ± 116 BB/100 over 146 hands).
+- Thinking ahead before the flop and with 3+ players (`imagine.py`): built and tested, 0.5 s per decision. Against its own network at 6 players it is worth **+62 ± 15 BB/100**
+  over 6,349 hands. Not yet tested against a different network, where the gain may be smaller, because here it knows exactly how the others answer.
 
 ## Where we are
 - Search on the turn and river works: +22.0 ± 7.7 BB/100 against the same network without it.
