@@ -95,3 +95,14 @@ def test_taught_decisions_are_late_cash_streets_with_two_players_left():
     prize[2, 24] = 1
     got = taught({"seats": seats, "board": board, "globals": prize}, 2)
     assert got.tolist() == [True, False, False, False]
+
+
+def test_every_street_gets_its_share_of_a_batch():
+    board = np.full((100, 5), -1, dtype=np.int64)
+    board[:, :3], board[4:, 3], board[8:, 4] = [0, 5, 10], 15, 20        # 4 flops, 4 turns, 92 rivers
+    thoughts = think.Thoughts("nowhere")
+    thoughts.data = {"board": board, "hole": np.tile([30, 31], (100, 2, 1)), "target": np.full((100, 2, 14), 18, dtype=np.uint8),
+                     "hist_code": np.zeros((100, 48)), **{k: np.zeros((100, 2)) for k in ("seats", "globals", "hist_f")},
+                     "odds": np.zeros((100, 2, 13), dtype=np.uint8)}
+    cards = (thoughts.batch(400, "cpu")["board"] >= 0).sum(dim=1)
+    assert [int((cards == n).sum()) for n in (3, 4, 5)] == [100, 100, 200]

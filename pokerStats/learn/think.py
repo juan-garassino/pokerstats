@@ -35,6 +35,7 @@ TABLES = 192        # hands played at once when looking for situations to solve
 SHARES = {3: 0.2, 2: 0.5, 1: 0.3}        # solving time by street: river, turn, flop
 STUDY_ROUNDS = {3: 100, 2: 40, 1: 60}
 REACHED = 1e-5      # decisions both players reach less often than this, slips included, are not worth a lesson
+MIX = {5: 0.5, 4: 0.25, 3: 0.25}         # share of training lessons by cards on the board: river, turn, flop
 KEYS = [k for k in OBS_KEYS if k != "opp_hole"]
 
 
@@ -193,7 +194,7 @@ def think(model: str, folder: str, minutes: float, workers: int = 4, seed: int =
 class Thoughts:
     """The newest `keep` solved decisions in a folder; picks up new files while training runs."""
 
-    def __init__(self, folder: str, keep: int = 400_000, seed: int = 0):
+    def __init__(self, folder: str, keep: int = 600_000, seed: int = 0):
         self.folder, self.keep, self.rng = Path(folder), keep, np.random.default_rng(seed)
         self.parts, self.data = {}, None
 
@@ -214,7 +215,13 @@ class Thoughts:
         return 0 if self.data is None else self.data["target"].shape[0] * self.data["target"].shape[1]
 
     def batch(self, size: int, device) -> dict:
-        rows = self.rng.integers(len(self.data["target"]), size=size)
+        # River solves are quick and would crowd out the other streets.
+        cards = (self.data["board"] >= 0).sum(axis=1)
+        streets = [(np.nonzero(cards == n)[0], share) for n, share in MIX.items() if (cards == n).any()]
+        total = sum(share for _, share in streets)
+        counts = [int(size * share / total) for _, share in streets]
+        counts[0] += size - sum(counts)
+        rows = np.concatenate([self.rng.choice(rows, n) for (rows, _), n in zip(streets, counts)])
         hands = self.rng.integers(self.data["target"].shape[1], size=size)
         out = {k: torch.from_numpy(v[rows, hands] if k in ("hole", "target", "odds") else v[rows]).to(device)
                for k, v in self.data.items()}
