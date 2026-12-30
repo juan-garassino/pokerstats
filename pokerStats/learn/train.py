@@ -66,6 +66,7 @@ def main():
                         help="antes, 5-300 BB stacks, prize money and opponents with habits")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--no-report", action="store_true", help="skip the matches against simple bots at the end (over ten minutes for all sizes)")
     parser.add_argument("--eval-every", type=int, default=0, help="quick check every N updates (0 = only at the end)")
     parser.add_argument("--out", default="checkpoints/selfplay.pt")
     opts = parser.parse_args()
@@ -126,7 +127,8 @@ def main():
     trainer.train(opts.updates, opts.minutes, on_log=on_log)
     checkpoint(trainer)
     print(f"\ntrained on {trainer.hands:,} hands ({trainer.decisions:,} decisions); saved {opts.out}")
-    report(trainer.net, cfg.players, trainer.device)
+    if not opts.no_report:
+        report(trainer.net, cfg.players, trainer.device)
 
 
 if __name__ == "__main__":

@@ -69,7 +69,7 @@ train-more:
 		--anchor 0.2 --anchor-decay 0.99 --clip 0.05 --entropy 0.004 --entropy-final 0.002 --lr 2e-4 \
 		--other-cards 4 --preflop-carry 0.3 $(EXTRA) \
 		$(if $(wildcard $(LESSONS)/*.npz),--thoughts $(LESSONS) --thought-coef 1.0 --reward-share 0.1) \
-		--minutes $(TOTAL) --keep-every 120 --out $(RUN) \
+		--minutes $(TOTAL) --keep-every 120 --no-report --out $(RUN) \
 		$(if $(wildcard $(RUN)),--resume $(RUN),$(if $(wildcard $(START)),--resume $(START) --weights-only))
 
 # Solved hands for train-more; run it beside the training and start it again with the newest network
@@ -95,7 +95,7 @@ referee:
 # Training speed of this computer, in hands per second (3 minutes; TABLES=8192 to try more tables at once)
 speed:
 	uv run --no-sync python -u -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --tables $(or $(TABLES),4096) --all-formats --pot-scale 0.5 \
-		--anchor 0.2 --anchor-decay 0.99 --clip 0.05 --other-cards 4 --preflop-carry 0.3 --minutes 3 --eval-every 0 \
+		--anchor 0.2 --anchor-decay 0.99 --clip 0.05 --other-cards 4 --preflop-carry 0.3 --minutes 3 --no-report \
 		--resume $(START) --weights-only --out checkpoints/speed.pt
 
 # What better choices before the flop would have earned
