@@ -54,7 +54,6 @@ class Config:
     anchor: float = 0.0          # pull towards a slow average of itself, so self-play does not circle
     anchor_decay: float = 0.997  # per update; 0.997 averages about the last 330 updates
     thought_coef: float = 0.5    # weight of copying the solver, when there are solved decisions
-    cost_coef: float = 0.0       # weight of what the network's play gives up in solved spots, in pots
     reward_share: float = 1.0    # weight of won and lost chips where solved hands teach: two players left, from `taught_street` on
     taught_street: int = 2
     pot_scale: float = 0.0       # divide each decision's advantage by pot ** this, so small pots count too
@@ -349,7 +348,7 @@ class Trainer:
         judge_error = self._teach_judge(lesson) if lesson else 0.0
         if lesson and self.judged <= cfg.judge_first:        # play waits until the judge knows something
             self.updates += 1
-            return {"policy": 0.0, "value": judge_error, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "cost": 0.0,
+            return {"policy": 0.0, "value": judge_error, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0,
                     "pull": 0.0, "explained": 0.0, "noise": noise}
         # The rollout stays in main memory; only one minibatch at a time goes to the GPU.
         data = to_tensors(batch, "cpu")
@@ -359,7 +358,7 @@ class Trainer:
         adv_all = torch.from_numpy(batch["adv"])
         data["adv"] = (adv_all - adv_all.mean()) / (adv_all.std() + 1e-8)
 
-        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "cost": 0.0, "pull": 0.0, "n": 0}
+        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "pull": 0.0, "n": 0}
         if self.thoughts and (self.thoughts.data is None or self.updates % 20 == 0):
             self.thoughts.refresh()          # new solved hands may have arrived
         lessons = self.thoughts is not None and self.thoughts.data is not None
@@ -392,10 +391,9 @@ class Trainer:
                     loss = loss + cfg.anchor * distance_to_anchor
                     stats["pull"] += distance_to_anchor.item()
                 if lessons:
-                    gap, cost = distance(self.net, self.thoughts.batch(cfg.minibatch // 2, dev))
-                    loss = loss + cfg.thought_coef * gap + cfg.cost_coef * cost
+                    gap = distance(self.net, self.thoughts.batch(cfg.minibatch // 2, dev))
+                    loss = loss + cfg.thought_coef * gap
                     stats["copying"] += gap.item()
-                    stats["cost"] += cost.item()
 
                 self.opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -445,7 +443,7 @@ class Trainer:
                       f"explained {stats['explained']:.0%} | change {stats['change']:.4f} | clipped {stats['clipped']:.0%} | "
                       + (f"noise {stats['noise'][1]:.3f} (was {stats['noise'][0]:.3f}) | " if stats.get("noise") else "")
                       + (f"from anchor {stats['pull']:.4f} | " if self.slow else "")
-                      + (f"from solver {stats['copying']:.3f} | gives up {100 * stats['cost']:.1f}% | " if self.thoughts else "")
+                      + (f"from solver {stats['copying']:.3f} | " if self.thoughts else "")
                       + f"{elapsed / 60:5.1f} min", flush=True)
                 if on_log:
                     on_log(self)

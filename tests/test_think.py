@@ -30,8 +30,8 @@ def solved(count=12, street=3, iterations=60, leaf=None):
 
 def test_lessons_are_legal_and_hold_no_dealt_cards():
     for one in solved():
-        np.testing.assert_allclose(one["target"][0].astype(float).sum(axis=1), 1, atol=5e-3)
-        assert (one["target"][0][:, ~one["mask"][0]] < 1e-6).all()
+        np.testing.assert_allclose(one["target"][0].astype(float).sum(axis=1), 255, atol=7)
+        assert (one["target"][0][:, ~one["mask"][0]] == 0).all()
         assert not (one["hole"][0][:, :, None] == one["board"][0][None, None, :]).any()
         assert (one["board"] >= 0).all() and "opp_hole" not in one
 
@@ -44,10 +44,10 @@ def test_training_moves_the_network_towards_the_solver(tmp_path):
     assert trainer.thoughts.refresh() == len(found) * think.HANDS
     exam = trainer.thoughts.batch(1024, "cpu")
     with torch.no_grad():
-        before = float(think.distance(trainer.net, exam)[0])
+        before = float(think.distance(trainer.net, exam))
     trainer.train(updates=15)
     with torch.no_grad():
-        after = float(think.distance(trainer.net, exam)[0])
+        after = float(think.distance(trainer.net, exam))
     assert after < 0.8 * before
 
 
@@ -73,8 +73,8 @@ def test_earlier_streets_can_be_solved_too(street):
     from pokerStats.learn.leaf import LeafNet
     for one in solved(2, street, 20, LeafNet(8).engine()):
         assert (one["board"][0] >= 0).sum() == street + 2
-        np.testing.assert_allclose(one["target"][0].astype(float).sum(axis=1), 1, atol=5e-3)
-        assert (one["target"][0][:, ~one["mask"][0]] < 1e-6).all()
+        np.testing.assert_allclose(one["target"][0].astype(float).sum(axis=1), 255, atol=7)
+        assert (one["target"][0][:, ~one["mask"][0]] == 0).all()
 
 
 def test_a_solve_teaches_several_decisions_with_the_right_player_to_act():
@@ -83,26 +83,6 @@ def test_a_solve_teaches_several_decisions_with_the_right_player_to_act():
     found = think.study(net, spot, before, rng, iterations=100)
     assert len(found) > 2
     assert len({one["globals"].tobytes() + one["hist_code"].tobytes() for one in found}) == len(found)
-
-
-def test_costs_are_zero_for_the_best_action_and_training_lowers_them(tmp_path):
-    found = solved(30)
-    for one in found:
-        cost, mask = one["cost"][0].astype(float), one["mask"][0]
-        assert (cost >= 0).all() and cost[:, mask].min(axis=1).max() < 0.02
-        # What the solver itself plays gives up little.
-        assert (cost * one["target"][0]).sum(axis=1).max() < 0.06
-    np.savez(tmp_path / "a.npz", **{k: np.concatenate([f[k] for f in found]) for k in found[0]})
-    trainer = Trainer(Config(tables=32, steps=8, width=32, blocks=1, minibatch=512, device="cpu", thought_coef=0.0,
-                             cost_coef=5.0, reward_share=0.0, lr=3e-3))
-    trainer.thoughts = think.Thoughts(str(tmp_path))
-    trainer.thoughts.refresh()
-    exam = trainer.thoughts.batch(1024, "cpu")
-    with torch.no_grad():
-        before = float(think.distance(trainer.net, exam)[1])
-    trainer.train(updates=15)
-    with torch.no_grad():
-        assert float(think.distance(trainer.net, exam)[1]) < 0.7 * before
 
 
 def test_taught_decisions_are_late_cash_streets_with_two_players_left():

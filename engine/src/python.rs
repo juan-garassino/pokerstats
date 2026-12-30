@@ -188,7 +188,10 @@ impl Solver {
         Core::new(&game.s, [&a, &b], &menu, &to_path(&path)?, leaf).map(|core| Solver { core }).map_err(PyValueError::new_err)
     }
 
-    fn run(&mut self, py: Python<'_>, iterations: u32) {
+    /// `slip` is how often a player acts at random while solving, so rare decisions get good answers too.
+    #[pyo3(signature = (iterations, slip=0.0))]
+    fn run(&mut self, py: Python<'_>, iterations: u32, slip: f32) {
+        self.core.slip = slip;
         py.allow_threads(|| self.core.run(iterations));
     }
 

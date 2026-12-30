@@ -73,6 +73,9 @@ pub struct Solver {
     /// Half of what players no longer in the hand left in the pot.
     dead: f32,
     iterations: u32,
+    /// How often a player does something at random instead, while solving. Balanced play then also
+    /// has an answer to actions it would never see; `exploitability` does not count the slips.
+    pub slip: f32,
 }
 
 struct Builder<'a> {
@@ -344,7 +347,7 @@ fn each_child(
 }
 
 /// One pass updating player `me`; returns each hand's value against the opponent's reach.
-fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32], t: f32) -> Vec<f32> {
+fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32], t: f32, slip: f32) -> Vec<f32> {
     let n = hands.len();
     match node {
         Node::Fold { winner, amount } => fold_value(opp, if *winner == me { *amount } else { -*amount }),
@@ -356,7 +359,7 @@ fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32
                 .par_iter_mut()
                 .map(|(c, child)| {
                     let (m, o) = (without_card(hands, mine, *c), without_card(hands, opp, *c));
-                    (*c, train(child, hands, me, &m, &o, t))
+                    (*c, train(child, hands, me, &m, &o, t, slip))
                 })
                 .collect();
             combine_rivers(hands, parts)
@@ -365,14 +368,17 @@ fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32
             let strategy = normalised(regret, n);
             let mut value = vec![0f32; n];
             if *player != me {
-                let one = |(child, s): (&mut Node, &[f32])| train(child, hands, me, mine, &times(opp, s), t);
-                for v in each_child(children, &strategy, n, one) {
+                // Now and then the opponent slips and does anything, so no decision is left unprepared.
+                let floor = slip / children.len() as f32;
+                let slipped: Vec<f32> = strategy.iter().map(|s| (1.0 - slip) * s + floor).collect();
+                let one = |(child, s): (&mut Node, &[f32])| train(child, hands, me, mine, &times(opp, s), t, slip);
+                for v in each_child(children, &slipped, n, one) {
                     add(&mut value, &v);
                 }
                 return value;
             }
             let mut by_action = Vec::with_capacity(regret.len());
-            let one = |(child, s): (&mut Node, &[f32])| train(child, hands, me, &times(mine, s), opp, t);
+            let one = |(child, s): (&mut Node, &[f32])| train(child, hands, me, &times(mine, s), opp, t, slip);
             let parts = each_child(children, &strategy, n, one);
             for (v, s) in parts.into_iter().zip(strategy.chunks_exact(n)) {
                 add(&mut value, &times(&v, s));
@@ -479,14 +485,14 @@ impl Solver {
         let dead = (0..state.n).filter(|j| !live.contains(j)).map(|j| state.total[j]).sum::<i64>() as f32 / 2.0;
         let mut builder = Builder { menu, flop, live, hands: &hands, tables: HashMap::new(), first_street: state.street, board_len: board.len() };
         let root = builder.build(state.clone(), 0, path);
-        Ok(Solver { root, hands, reach, pairs, live, dead, iterations: 0 })
+        Ok(Solver { root, hands, reach, pairs, live, dead, iterations: 0, slip: 0.0 })
     }
 
     pub fn run(&mut self, iterations: u32) {
         for _ in 0..iterations {
             self.iterations += 1;
             for me in 0..2 {
-                train(&mut self.root, &self.hands, me, &self.reach[me], &self.reach[1 - me], self.iterations as f32);
+                train(&mut self.root, &self.hands, me, &self.reach[me], &self.reach[1 - me], self.iterations as f32, self.slip);
             }
         }
     }

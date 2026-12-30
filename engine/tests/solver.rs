@@ -253,3 +253,24 @@ fn chips_from_a_folded_player_change_the_result_but_not_the_play() {
     assert!(p.iter().zip(&q).all(|(x, y)| (x - y).abs() < 1e-4));
     assert!((b.value() - a.value() - 5.0).abs() < 1e-3, "{} against {}", b.value(), a.value());
 }
+
+/// With slips, a bet that balanced play never makes still gets a sensible answer.
+#[test]
+fn slips_prepare_for_bets_that_should_not_come() {
+    // The player out of position only has kings: betting them is pointless, but if it happens
+    // the other player must call with aces and fold queens-high.
+    let s = spot("Ah Kd 8c 5s 2h", 3, 100);
+    let (kings, aces, air) = ("Qc Kc", "As Qs", "7d 6d");
+    let answer = |slip: f32| {
+        let mut solver = Solver::new(&s, [&range(&[aces, air]), &range(&[kings])], &menu(&[]), &[], None).unwrap();
+        solver.slip = slip;
+        solver.run(200);
+        let (_, actions, p) = solver.strategy(&[Action::RaiseTo(100)]).unwrap();
+        assert_eq!(&actions[..], &[Action::Fold, Action::CheckCall][..]);
+        let call = |h: &str| p[COMBOS + combo_index(cards(h)[0], cards(h)[1])];
+        (call(aces), call(air), solver.exploitability())
+    };
+    let (with_aces, with_air, leak) = answer(0.05);
+    assert!(with_aces > 0.99 && with_air < 0.01, "{with_aces} {with_air}");
+    assert!(leak < 3.0, "{leak}");
+}

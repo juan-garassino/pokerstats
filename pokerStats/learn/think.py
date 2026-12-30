@@ -26,16 +26,15 @@ from .actions import N_ACTIONS, legal_bands, to_engine
 from .agent import NetAgent
 from .envs import DEFAULT_MIX
 from .net import OBS_KEYS, load, to_tensors
-from .leaks import to_menu
 from .search import COMBOS, NAMES, SearchAgent, _leaf, band_of
 from .search import _odds as search_odds
 
-HANDS = 16          # hands kept per decision
+HANDS = 128         # hands kept per decision; a perfect opponent attacks the ones left out
+SLIP = 0.02         # how often players act at random while solving, so odd bets are answered well too
 TABLES = 192        # hands played at once when looking for situations to solve
 SHARES = {3: 0.2, 2: 0.5, 1: 0.3}        # solving time by street: river, turn, flop
 STUDY_ROUNDS = {3: 100, 2: 40, 1: 60}
-REACHED = 1e-3      # decisions both players reach less often than this are not worth a lesson ...
-SETTLED = 0.05      # ... nor are hands for which the solver itself still gives up more than this, in pots
+REACHED = 1e-5      # decisions both players reach less often than this, slips included, are not worth a lesson
 KEYS = [k for k in OBS_KEYS if k != "opp_hole"]
 
 
@@ -93,7 +92,7 @@ def study(net, spot: dict, before: list, rng, iterations=None, leaf=None) -> lis
     street = reader.game.street
     ranges = reader.ranges[reader.live]
     solver = pokerengine.Solver(reader.root, ranges, leaf=leaf if street == 1 else None)
-    solver.run(iterations or STUDY_ROUNDS[street])
+    solver.run(iterations or STUDY_ROUNDS[street], slip=SLIP)
     ranges = ranges / ranges.sum(axis=1, keepdims=True)
     out, todo = [], [((), ranges)]
     while todo:
@@ -105,44 +104,40 @@ def study(net, spot: dict, before: list, rng, iterations=None, leaf=None) -> lis
         me = reader.live.index(seat)
         for k, action in enumerate(actions):
             after = reach.copy()
-            after[me] *= probs[k]
+            after[me] *= (1 - SLIP) * probs[k] + SLIP / len(actions)
             todo.append(((*path, tuple(action)), after))
         if reach[0].sum() * reach[1].sum() < REACHED:
             continue
-        worth = solver.action_values(list(path)) / reader.root.pot
-        held = (probs.sum(axis=0) > 0.5) & (((worth.max(axis=0) - worth) * probs).sum(axis=0) < SETTLED)
+        held = probs.sum(axis=0) > 0.5
         weight = reach[me] * held
-        if weight.sum() < 0.5 * reach[me].sum():
+        if weight.sum() <= 0:
             continue
         here = NetAgent(net, 0)
         here.new_hand(*deal)
         for kind, amount in [*before, *path]:
             here.observe(NAMES[kind], amount)
-        out.append(lesson(here.env.encode(), actions, probs, worth, weight, held, rng))
+        out.append(lesson(here.env.encode(), actions, probs, weight, held, rng))
     return out
 
 
-def lesson(obs: dict, actions: list, probs: np.ndarray, worth: np.ndarray, weight: np.ndarray, held: np.ndarray, rng) -> dict:
-    """One decision: network inputs, and for some hands the solver's probabilities over the 14 actions and
-    what each action gives up against the best one, in pots."""
+def lesson(obs: dict, actions: list, probs: np.ndarray, weight: np.ndarray, held: np.ndarray, rng) -> dict:
+    """One decision: network inputs, and for some hands the solver's probabilities over the 14 actions."""
     mask, _, hi = legal_bands(obs)
     # Mostly likely hands, some of the others, so the network has an answer for every hand.
-    weight = 0.8 * weight.astype(np.float64) / weight.sum() + 0.2 * held / held.sum()
-    rows = rng.choice(len(COMBOS), HANDS, p=weight / weight.sum())
+    weight = 0.6 * weight.astype(np.float64) / weight.sum() + 0.4 * held / held.sum()
+    # Every hand once if they fit; `replace` only when fewer are possible.
+    rows = rng.choice(len(COMBOS), HANDS, p=weight / weight.sum(), replace=(weight > 0).sum() < HANDS)
     target = np.zeros((HANDS, N_ACTIONS), dtype=np.float32)
     for (kind, amount), p in zip(actions, probs[:, rows]):
         target[:, band_of(kind, amount, obs, hi)] += p
-    # Sizes the solver was not offered count as the nearest one that it was.
-    nearest = to_menu(np.eye(N_ACTIONS, dtype=np.float32) * mask[0], actions, obs)
-    worth = worth[:, rows]
-    cost = (worth.max(axis=0) - worth).T @ nearest
     # The situation is stored once; the hands (1, HANDS, 2) and answers (1, HANDS, 14) belong to it.
-    out = {key: obs[key][:1] for key in KEYS if key != "hole"}
+    # Shares are kept in steps of 1/255.
+    small = lambda x: np.round(255 * x)[None].astype(np.uint8)
+    out = {key: obs[key][:1].astype(np.float16) if obs[key].dtype == np.float32 else obs[key][:1] for key in KEYS if key != "hole"}
     out["mask"] = mask[:1]
     out["hole"] = COMBOS[rows][None].astype(np.int8)
-    out["target"] = (target / target.sum(axis=1, keepdims=True))[None].astype(np.float16)
-    out["cost"] = np.minimum(cost, 20)[None].astype(np.float16)
-    out["odds"] = search_odds(tuple(int(c) for c in obs["board"][0]))[0][rows][None].astype(np.float16)
+    out["target"] = small(target / target.sum(axis=1, keepdims=True))
+    out["odds"] = small(search_odds(tuple(int(c) for c in obs["board"][0]))[0][rows])
     return out
 
 
@@ -198,7 +193,7 @@ def think(model: str, folder: str, minutes: float, workers: int = 4, seed: int =
 class Thoughts:
     """The newest `keep` solved decisions in a folder; picks up new files while training runs."""
 
-    def __init__(self, folder: str, keep: int = 1_000_000, seed: int = 0):
+    def __init__(self, folder: str, keep: int = 400_000, seed: int = 0):
         self.folder, self.keep, self.rng = Path(folder), keep, np.random.default_rng(seed)
         self.parts, self.data = {}, None
 
@@ -207,13 +202,7 @@ class Thoughts:
         new = [p for p in sorted(self.folder.glob("*.npz"), key=lambda p: p.stat().st_mtime) if p not in self.parts]
         for path in new:
             with np.load(path) as file:
-                part = self.parts[path] = {k: file[k] for k in file.files}
-            part.setdefault("cost", np.zeros_like(part["target"]))      # files from before costs were kept
-            if "odds" not in part:
-                n, hands = part["hole"].shape[:2]
-                odds, _ = pokerengine.card_odds(part["hole"].reshape(-1, 2).astype(np.int64),
-                                                np.repeat(part["board"], hands, axis=0).astype(np.int64), None)
-                part["odds"] = odds.reshape(n, hands, -1).astype(np.float16)
+                self.parts[path] = {k: file[k] for k in file.files}
         if new:
             # Newest first until there are enough; older files are emptied but remembered as read.
             room = self.keep
@@ -227,24 +216,24 @@ class Thoughts:
     def batch(self, size: int, device) -> dict:
         rows = self.rng.integers(len(self.data["target"]), size=size)
         hands = self.rng.integers(self.data["target"].shape[1], size=size)
-        out = {k: torch.from_numpy(v[rows, hands] if k in ("hole", "target", "cost", "odds") else v[rows]).to(device)
+        out = {k: torch.from_numpy(v[rows, hands] if k in ("hole", "target", "odds") else v[rows]).to(device)
                for k, v in self.data.items()}
-        out["target"], out["cost"] = out["target"].float(), out["cost"].float()
+        for key in ("target", "odds", "seats", "globals", "hist_f"):
+            out[key] = out[key].float()
+        out["odds"] /= 255
         out["target"] = out["target"] / out["target"].sum(dim=1, keepdim=True)
         for key in ("hole", "board", "hist_code"):
             out[key] = out[key].long()
-        out["odds"], out["share"] = out["odds"].float(), torch.zeros(size, device=device)
+        out["share"] = torch.zeros(size, device=device)
         out["opp_hole"] = torch.full((size, 8, 2), -1, device=device)
         return out
 
 
-def distance(net, batch: dict) -> tuple:
-    """How far the network's play is from the solver's (KL divergence, in nats), and what its play
-    gives up in these spots, in pots."""
+def distance(net, batch: dict) -> torch.Tensor:
+    """How far the network's play is from the solver's (KL divergence, in nats)."""
     logp, _ = net(batch, batch["mask"], with_value=False)
     target = batch["target"]
-    gap = (target * (target.clamp(min=1e-8).log() - logp.clamp(min=-30))).sum(dim=1).mean()
-    return gap, (logp.exp() * batch["cost"]).sum(dim=1).mean()
+    return (target * (target.clamp(min=1e-8).log() - logp.clamp(min=-30))).sum(dim=1).mean()
 
 
 def main():
