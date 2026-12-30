@@ -73,17 +73,28 @@ def taught(batch: dict, first_street: int) -> torch.Tensor:
     return (left == 2) & (batch["globals"][:, 24] == 0) & ((batch["board"] >= 0).sum(dim=1) >= first_street + 2)
 
 
+def round_size(n: int, up: bool) -> int:
+    """The nearest of 1, 2, 3, 4, 6, 8, 12, 16, 24 ... Apple's GPU library keeps compiled code for every batch
+    size it ever sees, so batches of any size filled the memory (16 GB in two hours)."""
+    sizes = [1] + [size for k in range(1, 31) for size in (2 ** k, 3 * 2 ** (k - 1))]
+    return next(s for s in sizes if s >= n) if up else max(s for s in sizes if s <= n)
+
+
 @torch.no_grad()
 def choose(net: PokerNet, obs: dict, mask: np.ndarray, rows: np.ndarray, device, with_value=True, lean=None) -> tuple:
     """Sample one action per selected table. Returns (action, log-prob, value) as NumPy arrays.
     `lean` (rows, 3) is added to the log-odds of folding, calling and raising."""
+    n = len(rows)
+    if torch.device(device).type == "mps":
+        rows = np.concatenate([rows, np.full(round_size(n, up=True) - n, rows[0])])
     logp, value = net(to_tensors(obs, device, rows), torch.from_numpy(mask[rows]).to(device), with_value)
+    logp, value = logp.cpu()[:n], value.cpu()[:n] if with_value else None
     if lean is not None:
         extra = torch.from_numpy(lean).to(logp)[:, [0, 1] + [2] * (logp.shape[1] - 2)]
         logp = torch.log_softmax(logp + extra, dim=-1)
-    action = torch.multinomial(logp.exp().cpu(), 1).squeeze(1)
-    chosen = logp.cpu().gather(1, action.unsqueeze(1)).squeeze(1)
-    return action.numpy(), chosen.numpy(), (value.cpu().numpy() if with_value else None)
+    action = torch.multinomial(logp.exp(), 1).squeeze(1)
+    chosen = logp.gather(1, action.unsqueeze(1)).squeeze(1)
+    return action.numpy(), chosen.numpy(), (value.numpy() if with_value else None)
 
 
 class Trainer:
@@ -371,6 +382,8 @@ class Trainer:
             order = torch.randperm(size)
             for start in range(0, size, cfg.minibatch):
                 idx = order[start:start + cfg.minibatch]
+                if len(idx) < cfg.minibatch and torch.device(dev).type == "mps":
+                    idx = idx[:round_size(len(idx), up=False)]
                 mb = {k: v[idx].to(dev) for k, v in data.items()}
                 logp_all, value = self.net(mb, mb["mask"], with_value=not self.judge)
                 logp = logp_all.gather(1, mb["action"].unsqueeze(1)).squeeze(1)

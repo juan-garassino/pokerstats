@@ -57,7 +57,7 @@ def test_new_files_are_picked_up_and_old_lessons_make_room(tmp_path):
     for name in "abc":
         np.savez(tmp_path / f"{name}.npz", **one)
         count = thoughts.refresh()
-    assert count == 15 and thoughts.refresh() == 15 and len(thoughts.parts) == 3
+    assert count == 15 and thoughts.refresh() == 15 and len(thoughts.seen) == 3
 
 
 def test_a_minute_of_thinking_writes_files(tmp_path):

@@ -222,3 +222,10 @@ def test_odds_are_inputs_and_older_networks_play_as_before(tmp_path):
     logp2, value2 = net({**data, "share": torch.rand(64)}, mask)
     torch.testing.assert_close(logp, logp2)
     assert not torch.allclose(value, value2)
+
+
+def test_batches_come_in_few_sizes():
+    from pokerStats.learn.selfplay import round_size
+    up = [round_size(n, up=True) for n in range(1, 5000)]
+    assert len(set(up)) < 30 and all(n <= size <= 1.5 * n for n, size in zip(range(1, 5000), up))
+    assert [round_size(n, up=False) for n in (1, 5, 6, 7, 8192, 8193)] == [1, 4, 6, 6, 8192, 8192]

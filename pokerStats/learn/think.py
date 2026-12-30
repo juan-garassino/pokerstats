@@ -196,22 +196,21 @@ class Thoughts:
 
     def __init__(self, folder: str, keep: int = 600_000, seed: int = 0):
         self.folder, self.keep, self.rng = Path(folder), keep, np.random.default_rng(seed)
-        self.parts, self.data = {}, None
+        self.seen, self.data = set(), None
 
     def refresh(self) -> int:
         """Load new files; returns how many lessons are available."""
-        new = [p for p in sorted(self.folder.glob("*.npz"), key=lambda p: p.stat().st_mtime) if p not in self.parts]
-        for path in new:
-            with np.load(path) as file:
-                self.parts[path] = {k: file[k] for k in file.files}
-        if new:
-            # Newest first until there are enough; older files are emptied but remembered as read.
-            room = self.keep
-            for path in reversed(self.parts):
-                part = self.parts[path]
-                self.parts[path] = {k: v[:max(room, 0)] for k, v in part.items()}
-                room -= len(part["target"])
-            self.data = {k: np.concatenate([p[k] for p in self.parts.values()]) for k in part}
+        new = sorted((p for p in self.folder.glob("*.npz") if p not in self.seen), key=lambda p: -p.stat().st_mtime)
+        parts, count = [], 0
+        for path in new:                     # newest first, until there are enough
+            self.seen.add(path)
+            if count < self.keep:
+                with np.load(path) as file:
+                    parts.append({k: file[k] for k in file.files})
+                count += len(parts[-1]["target"])
+        if parts:
+            parts += [self.data] if self.data else []
+            self.data = {k: np.concatenate([p[k] for p in parts])[:self.keep] for k in parts[0]}
         return 0 if self.data is None else self.data["target"].shape[0] * self.data["target"].shape[1]
 
     def batch(self, size: int, device) -> dict:
