@@ -1,13 +1,14 @@
 """
-Learning from its own thinking: the network plays itself, solves the turn and river (and the flop,
-with `--flop-share` and a `--leaf` network), and is then
-trained to play straight away what the solver worked out.
+Learning from its own thinking: the network plays itself, the solver works out the flop, turn or river of
+hands that got down to two players, and the network is then trained to play straight away what the solver
+worked out.
 
-    python -m pokerStats.learn.think --model checkpoints/x.pt --out checkpoints/thoughts --minutes 30 --workers 4
+    python -m pokerStats.learn.think --model checkpoints/x.pt --leaf models/leaf.pt --out checkpoints/thoughts --minutes 30
     python -m pokerStats.learn.train ... --thoughts checkpoints/thoughts
 
-One solve gives the balanced play for all hands a player could hold, not just the one dealt, so every
-decision yields many lessons. Hands are drawn in proportion to how likely they are to be held there.
+One solve gives the balanced play for every decision of the street and all hands a player could hold, not
+just the line and the cards that came up, so it yields many lessons. Hands are drawn in proportion to how
+likely they are to be held there. The flop needs the network from `leaf.py`.
 """
 
 import argparse
@@ -21,111 +22,183 @@ import torch
 
 import pokerengine
 
-from .actions import N_ACTIONS, legal_bands
+from .actions import N_ACTIONS, legal_bands, to_engine
+from .agent import NetAgent
 from .envs import DEFAULT_MIX
-from .net import OBS_KEYS, load
+from .net import OBS_KEYS, load, to_tensors
 from .leaks import to_menu
-from .search import COMBOS, SearchAgent, _leaf, band_of
+from .search import COMBOS, NAMES, SearchAgent, _leaf, band_of
+from .search import _odds as search_odds
 
-HANDS = 48          # hands kept per decision
+HANDS = 16          # hands kept per decision
+TABLES = 192        # hands played at once when looking for situations to solve
+SHARES = {3: 0.2, 2: 0.5, 1: 0.3}        # solving time by street: river, turn, flop
+STUDY_ROUNDS = {3: 100, 2: 40, 1: 60}
+REACHED = 1e-3      # decisions both players reach less often than this are not worth a lesson ...
+SETTLED = 0.05      # ... nor are hands for which the solver itself still gives up more than this, in pots
 KEYS = [k for k in OBS_KEYS if k != "opp_hole"]
 
 
-def lessons(agent: SearchAgent, rng) -> dict:
-    """What the solver would do at the current decision, for hands drawn from the range of the
-    player to act: network inputs and target probabilities over the 14 actions."""
-    actions, probs = agent.solve()
-    obs = agent.env.encode()
+@torch.no_grad()
+def situations(net, rng, stray: float = 0.02) -> list:
+    """Cash hands of self-play, many at once: dicts with the deal and every action. A few actions are
+    random, so the lessons also cover play the network rarely chooses."""
+    n = int(rng.choice(list(DEFAULT_MIX), p=np.array(list(DEFAULT_MIX.values())) / sum(DEFAULT_MIX.values())))
+    stack = (100 * np.exp(rng.uniform(np.log(5), np.log(300), TABLES))).astype(np.int64)
+    antes = np.where(rng.random(TABLES) < 0.4, rng.integers(5, 26, TABLES), 0).astype(np.int64)
+    decks = np.argsort(rng.random((TABLES, 52)), axis=1)[:, :2 * n + 5].astype(np.int64)
+    buttons = rng.integers(n, size=TABLES).astype(np.int64)
+    env = pokerengine.BatchEnv(TABLES, n, 10_000, 50, 100, seed=int(rng.integers(2 ** 31)))
+    env.reset(stacks=np.repeat(stack[:, None], n, axis=1), decks=decks, buttons=buttons, antes=antes)
+    played = [[] for _ in range(TABLES)]
+    while True:
+        obs = env.encode()
+        rows = np.nonzero(obs["active"])[0]
+        if not len(rows):
+            break
+        mask, lo, hi = legal_bands(obs)
+        logp, _ = net(to_tensors(obs, "cpu", rows), torch.from_numpy(mask[rows]), with_value=False)
+        odd = torch.from_numpy(rng.random(len(rows)) < stray)
+        chance = torch.where(odd[:, None], torch.from_numpy(mask[rows]).float(), logp.exp())
+        action = np.ones(TABLES, dtype=np.int64)
+        action[rows] = torch.multinomial(chance, 1)[:, 0].numpy()
+        kind, amount = to_engine(action, obs, lo, hi, rng)
+        for t in rows:
+            played[t].append((int(kind[t]), int(amount[t]) if kind[t] == 2 else 0))
+        env.step(kind, amount, auto_reset=False)
+    return [{"stacks": [int(stack[t])] * n, "deck": decks[t].tolist(), "button": int(buttons[t]), "ante": int(antes[t]),
+             "actions": played[t]} for t in range(TABLES)]
+
+
+def start_of(spot: dict, street: int):
+    """The actions before `street` if it starts with two players who can still bet, otherwise None."""
+    game = pokerengine.Game(spot["stacks"], spot["deck"], spot["button"], 50, 100, spot["ante"])
+    for k, (kind, amount) in enumerate(spot["actions"]):
+        [game.fold, game.check_call, lambda: game.raise_to(amount)][kind]()
+        if game.done:
+            return None
+        if game.street == street:
+            return spot["actions"][:k + 1] if sum(not out for out in game.folded) == 2 else None
+    return None
+
+
+def study(net, spot: dict, before: list, rng, iterations=None, leaf=None) -> list:
+    """Solve a street and return a lesson for every decision in it that balanced play can reach, whether
+    or not it was played this time."""
+    deal = (spot["stacks"], spot["deck"], spot["button"], 50, 100, spot["ante"])
+    reader = SearchAgent(net, 0, first_street=9)         # follows both ranges, never solves
+    reader.new_hand(*deal)
+    for kind, amount in before:
+        reader.observe(NAMES[kind], amount)
+    street = reader.game.street
+    ranges = reader.ranges[reader.live]
+    solver = pokerengine.Solver(reader.root, ranges, leaf=leaf if street == 1 else None)
+    solver.run(iterations or STUDY_ROUNDS[street])
+    ranges = ranges / ranges.sum(axis=1, keepdims=True)
+    out, todo = [], [((), ranges)]
+    while todo:
+        path, reach = todo.pop()
+        found = solver.strategy(list(path))
+        if found is None:
+            continue
+        seat, actions, probs = found
+        me = reader.live.index(seat)
+        for k, action in enumerate(actions):
+            after = reach.copy()
+            after[me] *= probs[k]
+            todo.append(((*path, tuple(action)), after))
+        if reach[0].sum() * reach[1].sum() < REACHED:
+            continue
+        worth = solver.action_values(list(path)) / reader.root.pot
+        held = (probs.sum(axis=0) > 0.5) & (((worth.max(axis=0) - worth) * probs).sum(axis=0) < SETTLED)
+        weight = reach[me] * held
+        if weight.sum() < 0.5 * reach[me].sum():
+            continue
+        here = NetAgent(net, 0)
+        here.new_hand(*deal)
+        for kind, amount in [*before, *path]:
+            here.observe(NAMES[kind], amount)
+        out.append(lesson(here.env.encode(), actions, probs, worth, weight, held, rng))
+    return out
+
+
+def lesson(obs: dict, actions: list, probs: np.ndarray, worth: np.ndarray, weight: np.ndarray, held: np.ndarray, rng) -> dict:
+    """One decision: network inputs, and for some hands the solver's probabilities over the 14 actions and
+    what each action gives up against the best one, in pots."""
     mask, _, hi = legal_bands(obs)
-    target = np.zeros((len(COMBOS), N_ACTIONS), dtype=np.float32)
-    for (kind, amount), p in zip(actions, probs):
-        target[:, band_of(kind, amount, obs, hi)] += p
-    # The range at the start of the street, carried along the actions since.
-    reach = agent.ranges[agent.game.to_act].astype(np.float64)
-    for k, action in enumerate(agent.path):
-        seat, options, chances = agent.solver.strategy(agent.path[:k])
-        if seat == agent.game.to_act:
-            reach = reach * chances[options.index(action)]
-    reach *= probs.sum(axis=0) > 0.5
-    # What each of the 14 actions gives up against the best one, in pots. Sizes the solver was not
-    # offered count as the nearest one that it was.
-    worth = agent.solver.action_values(agent.path)
-    nearest = to_menu(np.eye(N_ACTIONS, dtype=np.float32) * mask[0], actions, obs)
-    cost = (worth.max(axis=0) - worth).T @ nearest / agent.root.pot
     # Mostly likely hands, some of the others, so the network has an answer for every hand.
-    reach = 0.8 * reach / max(reach.sum(), 1e-30) + 0.2 * (probs.sum(axis=0) > 0.5) / max((probs.sum(axis=0) > 0.5).sum(), 1)
-    rows = rng.choice(len(COMBOS), HANDS, p=reach / reach.sum())
+    weight = 0.8 * weight.astype(np.float64) / weight.sum() + 0.2 * held / held.sum()
+    rows = rng.choice(len(COMBOS), HANDS, p=weight / weight.sum())
+    target = np.zeros((HANDS, N_ACTIONS), dtype=np.float32)
+    for (kind, amount), p in zip(actions, probs[:, rows]):
+        target[:, band_of(kind, amount, obs, hi)] += p
+    # Sizes the solver was not offered count as the nearest one that it was.
+    nearest = to_menu(np.eye(N_ACTIONS, dtype=np.float32) * mask[0], actions, obs)
+    worth = worth[:, rows]
+    cost = (worth.max(axis=0) - worth).T @ nearest
     # The situation is stored once; the hands (1, HANDS, 2) and answers (1, HANDS, 14) belong to it.
     out = {key: obs[key][:1] for key in KEYS if key != "hole"}
     out["mask"] = mask[:1]
     out["hole"] = COMBOS[rows][None].astype(np.int8)
-    out["target"] = (target[rows] / target[rows].sum(axis=1, keepdims=True))[None].astype(np.float16)
-    out["cost"] = np.minimum(cost[rows], 20)[None].astype(np.float16)
+    out["target"] = (target / target.sum(axis=1, keepdims=True))[None].astype(np.float16)
+    out["cost"] = np.minimum(cost, 20)[None].astype(np.float16)
+    out["odds"] = search_odds(tuple(int(c) for c in obs["board"][0]))[0][rows][None].astype(np.float16)
     return out
 
 
-def one_hand(net, rng, first_street: int, iterations=None, leaf=None) -> list:
-    """Self-play of one cash hand; lessons from every decision that was solved."""
-    sizes = list(DEFAULT_MIX)
-    n = int(rng.choice(sizes, p=np.array(list(DEFAULT_MIX.values())) / sum(DEFAULT_MIX.values())))
-    stack = int(100 * np.exp(rng.uniform(np.log(5), np.log(300))))
-    ante = int(rng.integers(5, 26)) if rng.random() < 0.4 else 0
-    # One mind plays every seat: it sees no cards in its solving, only both ranges.
-    mind = SearchAgent(net, 0, seed=int(rng.integers(2 ** 31)), first_street=first_street, iterations=iterations, leaf=leaf)
-    deck = [int(c) for c in rng.permutation(52)[:2 * n + 5]]
-    mind.new_hand([stack] * n, deck, int(rng.integers(n)), 50, 100, ante=ante)
-    out = []
-    while not mind.game.done:
-        seat = mind.game.to_act
-        mind.seat, mind.hole = seat, deck[2 * seat:2 * seat + 2]
-        if mind.thinks:
-            out.append(lessons(mind, rng))
-        mind.observe(*mind.act())
-    return out
-
-
-def _work(job: tuple) -> int:
-    model, folder, seed, minutes, turn_share, flop_share, leaf = job
+def _work(job: tuple) -> dict:
+    model, folder, seed, minutes, shares, leaf = job
     torch.set_num_threads(1)
-    net, _ = load(model)
+    net = load(model)[0].eval()
     values = _leaf(leaf)
     rng = np.random.default_rng(seed)
-    end, total = time.time() + 60 * minutes, 0
+    end, total = time.time() + 60 * minutes, {street: 0 for street in shares}
+    spent = {street: 0.0 for street in shares}
+    waiting = {street: [] for street in shares}
     while time.time() < end:
         found, chunk = [], time.time() + 60
         while time.time() < min(chunk, end):
-            try:
-                draw = rng.random()
-                street = 1 if draw < flop_share else 2 if draw < flop_share + turn_share else 3
-                found += one_hand(net, rng, street, leaf=values)
-            except ValueError:      # the two ranges block each other completely
+            street = min(shares, key=lambda s: spent[s] / shares[s])        # the one most behind its share of time
+            if not waiting[street]:
+                for spot in situations(net, rng):
+                    for s in shares:
+                        before = start_of(spot, s) if len(waiting[s]) < 200 else None
+                        if before is not None:
+                            waiting[s].append((spot, before))
                 continue
+            start = time.time()
+            try:
+                more = study(net, *waiting[street].pop(), rng, leaf=values)
+            except ValueError:      # the two ranges block each other completely
+                more = []
+            spent[street] += time.time() - start
+            total[street] += len(more)
+            found += more
         if found:
             name = f"{seed}_{time.time_ns()}"
             partial = Path(folder) / f"{name}.part"
             with open(partial, "wb") as file:
                 np.savez_compressed(file, **{k: np.concatenate([f[k] for f in found]) for k in found[0]})
             partial.rename(Path(folder) / f"{name}.npz")
-            total += len(found)
     return total
 
 
-def think(model: str, folder: str, minutes: float, workers: int = 4, seed: int = 0, turn_share: float = 0.15,
-          flop_share: float = 0.0, leaf: str = None) -> int:
-    """Returns how many decisions were solved."""
-    if flop_share and not leaf:
-        raise ValueError("solving the flop needs a leaf network")
+def think(model: str, folder: str, minutes: float, workers: int = 4, seed: int = 0, shares: dict = None, leaf: str = None) -> dict:
+    """Returns how many decisions were solved on each street. `shares` splits the solving time over streets
+    (3 river, 2 turn, 1 flop); the flop needs `leaf`."""
+    shares = {s: x for s, x in (shares or SHARES).items() if x > 0 and (s > 1 or leaf)}
     os.environ["RAYON_NUM_THREADS"] = "1"
     Path(folder).mkdir(parents=True, exist_ok=True)
-    jobs = [(model, folder, seed * 1000 + k, minutes, turn_share, flop_share, leaf) for k in range(workers)]
+    jobs = [(model, folder, seed * 1000 + k, minutes, shares, leaf) for k in range(workers)]
     with mp.get_context("spawn").Pool(workers) as pool:
-        return sum(pool.map(_work, jobs))
+        done = pool.map(_work, jobs)
+    return {street: sum(d[street] for d in done) for street in shares}
 
 
 class Thoughts:
     """The newest `keep` solved decisions in a folder; picks up new files while training runs."""
 
-    def __init__(self, folder: str, keep: int = 400_000, seed: int = 0):
+    def __init__(self, folder: str, keep: int = 1_000_000, seed: int = 0):
         self.folder, self.keep, self.rng = Path(folder), keep, np.random.default_rng(seed)
         self.parts, self.data = {}, None
 
@@ -180,12 +253,13 @@ def main():
     parser.add_argument("--out", default="checkpoints/thoughts")
     parser.add_argument("--minutes", type=float, default=30)
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--turn-share", type=float, default=0.15, help="share of hands also solved on the turn (slow)")
-    parser.add_argument("--flop-share", type=float, default=0.0, help="share of hands solved from the flop on (slowest)")
+    parser.add_argument("--shares", type=float, nargs=3, default=[SHARES[1], SHARES[2], SHARES[3]], metavar=("FLOP", "TURN", "RIVER"),
+                        help="how to split the solving time")
     parser.add_argument("--leaf", default=None, help="network from pokerStats.learn.leaf, needed for the flop")
     parser.add_argument("--seed", type=int, default=0, help="use a new one each time you collect more")
     opts = parser.parse_args()
-    print(f"{think(opts.model, opts.out, opts.minutes, opts.workers, opts.seed, opts.turn_share, opts.flop_share, opts.leaf):,} decisions solved in {opts.out}")
+    done = think(opts.model, opts.out, opts.minutes, opts.workers, opts.seed, dict(zip((1, 2, 3), opts.shares)), opts.leaf)
+    print(f"decisions solved in {opts.out}: river {done.get(3, 0):,}, turn {done.get(2, 0):,}, flop {done.get(1, 0):,}")
 
 
 if __name__ == "__main__":
