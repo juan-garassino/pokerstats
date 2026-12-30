@@ -1,4 +1,5 @@
 use pokerengine::game::{Action::*, Illegal, State, MAX_PLAYERS};
+use pokerengine::table::prize_share;
 use pokerengine::parse_card;
 use pokerengine::sim::{deal, random_action, Rng};
 
@@ -272,4 +273,33 @@ fn random_hands_conserve_chips_and_stay_consistent() {
             assert!(ev[..n].iter().sum::<f64>().abs() < 1e-6);
         }
     }
+}
+
+#[test]
+fn antes_go_in_the_pot_but_not_towards_the_call() {
+    let deck: Vec<u8> = (0..11).collect();
+    let s = State::with_ante(3, 1, 2, 1, 0, &[100, 100, 100], &deck).unwrap();
+    assert_eq!((s.pot(), s.cur_bet, s.legal().to_call, s.legal().min_raise_to), (6, 2, 2, 4));
+    assert_eq!(&s.total[..3], &[1, 2, 3]);
+    // Everybody all-in on the ante alone: straight to showdown, chips conserved.
+    let s = State::with_ante(3, 1, 2, 5, 0, &[3, 5, 5], &deck).unwrap();
+    assert!(s.done && s.showdown);
+    assert_eq!(s.payoff.iter().sum::<i64>(), 0);
+}
+
+#[test]
+fn prize_money_matches_hand_worked_cases() {
+    let prizes = |p: &[f64]| std::array::from_fn(|k| p.get(k).copied().unwrap_or(0.0));
+    // Winner takes all: the share of the prize is the share of the chips.
+    let w = prize_share(&[50, 30, 20], &[50, 30, 20], &prizes(&[1.0]));
+    assert!((w[0] - 0.5).abs() < 1e-12 && (w[2] - 0.2).abs() < 1e-12);
+    // 50/30/20 chips for 70/30: second place for A is 0.3*50/70 + 0.2*50/80.
+    let w = prize_share(&[50, 30, 20], &[50, 30, 20], &prizes(&[0.7, 0.3]));
+    assert!((w[0] - (0.5 * 0.7 + 0.3 * (0.3 * 50.0 / 70.0 + 0.2 * 50.0 / 80.0))).abs() < 1e-12);
+    assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    // Two players out in the same hand: the one who had more chips finishes higher.
+    let w = prize_share(&[100, 0, 0], &[50, 20, 30], &prizes(&[0.6, 0.3, 0.1]));
+    assert_eq!((w[0], w[1], w[2]), (0.6, 0.1, 0.3));
+    let w = prize_share(&[100, 0, 0], &[50, 25, 25], &prizes(&[0.6, 0.3, 0.1]));
+    assert!((w[1] - 0.2).abs() < 1e-12 && (w[2] - 0.2).abs() < 1e-12);
 }

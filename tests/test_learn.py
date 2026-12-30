@@ -7,7 +7,7 @@ torch = pytest.importorskip("torch")
 
 from pokerStats.learn.actions import ALL_IN, CALL, FOLD, MIN_RAISE, N_ACTIONS, legal_bands, to_engine
 from pokerStats.learn.evaluate import probe, versus_simple
-from pokerStats.learn.net import PokerNet, load, save, to_tensors
+from pokerStats.learn.net import SEAT_DIM, SEAT_F, PokerNet, load, save, to_tensors
 from pokerStats.learn.selfplay import Config, Trainer
 
 
@@ -93,7 +93,7 @@ def test_rollout_gives_every_decision_its_hand_result(players):
 
 
 def test_update_changes_the_policy_and_pool_fills():
-    trainer = small_trainer(snapshot_every=1)
+    trainer = small_trainer(snapshot_every=1, pool_fraction=0.2)
     before = [p.detach().clone() for p in trainer.net.parameters()]
     trainer.train(updates=2, log_every=100)
     assert any(not torch.equal(a, b) for a, b in zip(before, trainer.net.parameters()))
@@ -154,7 +154,7 @@ def test_six_seat_checkpoints_still_load():
     old["opp_in.weight"] = torch.randn(32, 5 * 64)
     up = upgrade_six_seat_state(old, new)
     PokerNet(width=64, blocks=1).load_state_dict(up)
-    assert (up["table_in.weight"][:, 66:99] == 0).all()          # seats 7-9 start silent
+    assert (up["table_in.weight"][:, 6 * SEAT_F:SEAT_DIM] == 0).all()          # seats 7-9 start silent
     assert (up["opp_in.weight"][:, 5 * 64:] == 0).all()
     assert torch.equal(up["table_in.weight"][:, 0], old["table_in.weight"][:, 0])
     assert upgrade_six_seat_state(new, new) is new
@@ -196,3 +196,102 @@ def test_a_restart_carries_on_where_training_stopped(tmp_path):
     # The last update of the schedule runs at three quarters of the way down.
     lr = second.opt.param_groups[0]["lr"]
     assert abs(lr - (3e-4 + (3e-5 - 3e-4) * 0.75)) < 1e-9
+
+
+def test_odds_are_inputs_and_older_networks_play_as_before(tmp_path):
+    env = pokerengine.BatchEnv(64, 3, 10000, 50, 100, seed=2)
+    env.reset()
+    for _ in range(4):
+        env.encode()
+        env.step(np.ones(64, dtype=np.int64), np.zeros(64, dtype=np.int64))
+    obs = env.encode()
+    mask = torch.from_numpy(legal_bands(obs)[0])
+    data = to_tensors(obs, "cpu")
+    assert ((data["odds"][:, 1:3] >= 0) & (data["odds"][:, 1:3] <= 1)).all() and (data["share"] > 0).any()
+    torch.manual_seed(0)
+    net = PokerNet(32, 1)
+    torch.nn.init.normal_(net.policy[-1].weight)
+    path = str(tmp_path / "old.pt")
+    state = {k: v for k, v in net.state_dict().items() if k not in ("odds_in.weight", "share_in.weight")}
+    torch.save({"config": net.config, "state": state}, path)
+    torch.testing.assert_close(load(path)[0](data, mask)[0], net(data, mask)[0])
+    # The policy must not see the share against the real opposing hands.
+    torch.nn.init.normal_(net.odds_in.weight)
+    torch.nn.init.normal_(net.share_in.weight)
+    logp, value = net(data, mask)
+    logp2, value2 = net({**data, "share": torch.rand(64)}, mask)
+    torch.testing.assert_close(logp, logp2)
+    assert not torch.allclose(value, value2)
+
+
+def test_batches_come_in_few_sizes():
+    from pokerStats.learn.selfplay import round_size
+    up = [round_size(n, up=True) for n in range(1, 5000)]
+    assert len(set(up)) < 30 and all(n <= size <= 1.5 * n for n, size in zip(range(1, 5000), up))
+    assert [round_size(n, up=False) for n in (1, 5, 6, 7, 8192, 8193)] == [1, 4, 6, 6, 8192, 8192]
+
+
+def test_taking_out_card_luck_changes_no_average():
+    from pokerStats.learn.selfplay import card_luck
+    trainer = Trainer(Config(players=[2, 6], tables=256, steps=12, width=64, blocks=1, device="cpu"))
+    trainer.net.eval()
+    env, rng, found = trainer.env, np.random.default_rng(0), []
+    env.reset()
+    before = np.zeros(256, dtype=np.int64)
+    for _ in range(60):
+        obs = env.encode()
+        cards = (obs["board"] >= 0).sum(axis=1)
+        rows = np.nonzero(obs["active"] & (cards > before))[0]
+        if len(rows):
+            found.append(card_luck(trainer.net, obs, rows, before[rows], 4, rng, "cpu"))
+        before = cards
+        env.step(np.ones(256, dtype=np.int64), np.zeros(256, dtype=np.int64), auto_reset=True)     # everybody calls
+    luck = np.concatenate(found)
+    assert len(luck) > 500 and luck.std() > 0 and abs(luck.mean()) < 4 * luck.std() / len(luck) ** 0.5
+
+
+def test_training_with_card_luck_taken_out():
+    trainer = Trainer(Config(players=[2, 3, 6], tables=64, steps=12, width=64, blocks=1, minibatch=512, device="cpu",
+                             other_cards=3, preflop_carry=0.3, later_carry=0.3, prize_share=0.3))
+    trainer.train(updates=3)
+    assert trainer.updates == 3 and all(torch.isfinite(p).all() for p in trainer.net.parameters())
+
+
+def test_learning_to_read_the_opponent():
+    trainer = small_trainer(players=[2, 6], reading=1.0, lr=1e-3)
+    batch = trainer.rollout()
+    from pokerStats.learn.reading import strengths
+    known = strengths(batch)
+    assert (known >= 0).any() and (known == -1).any() and known.max() <= 9
+    errors = [trainer.update(dict(batch))["reading"] for _ in range(12)]
+    assert errors[-1] < errors[0]
+    again = small_trainer(players=[2, 6], reading=1.0)
+    again.restore(trainer.state())
+    assert all(torch.equal(a, b) for a, b in zip(again.reader.parameters(), trainer.reader.parameters()))
+
+
+def test_quieter_decisions_leave_the_value_targets_alone():
+    """`carry` changes how decisions are judged, never what the value estimate learns."""
+    batches = [small_trainer(players=[2, 6], preflop_carry=c, later_carry=c).rollout() for c in (1.0, 0.0)]
+    np.testing.assert_allclose(batches[0]["ret"], batches[1]["ret"], atol=1e-6)
+    river = (batches[0]["board"] >= 0).sum(axis=1) == 5
+    np.testing.assert_allclose(batches[0]["adv"][river], batches[1]["adv"][river], atol=1e-6)
+    assert not np.allclose(batches[0]["adv"][~river], batches[1]["adv"][~river])
+
+
+def test_a_dropped_option_is_tried_again_and_the_push_fades():
+    def chance(options):
+        trainer = small_trainer(players=[2, 6], options=options, lr=1e-3)
+        with torch.no_grad():
+            trainer.net.policy[-1].bias[7] = -12.0
+        for _ in range(12):
+            trainer.update(trainer.rollout())
+        batch = trainer.rollout()
+        rows = (batch["board"] < 0).all(axis=1) & batch["mask"][:, 7]
+        with torch.no_grad():
+            logp, _ = trainer.net(to_tensors(batch, "cpu", rows), torch.from_numpy(batch["mask"][rows]), with_value=False)
+        return float(logp[:, 7].exp().mean())
+    assert chance(0.0) < 1e-4 < 5e-4 < chance(0.01)
+    trainer = small_trainer(options=0.01)
+    trainer.train(updates=2)
+    assert trainer.trying < 1 and small_trainer(options=0.01).trying == 1

@@ -1,11 +1,10 @@
 # PokerStars AI — CLAUDE.md
 
-This is an autonomous poker agent that:
-1. Reads the PokerStars screen via YOLO card detection + OCR
-2. Tracks opponents by name, builds a bluff/stat profile per player
-3. Makes decisions using a GTO rule engine OR a trained PPO policy
-4. Controls the PokerStars UI with pyautogui (human-like timing)
-5. Trains a self-play RL agent via a custom Gym environment
+A No-Limit Hold'em player for 2 to 9 players that learns by self-play and from hands it solved itself. **Read `HANDOFF.md` first**: goal, state, what was learned, next steps and the
+rules agreed for the project. The live work is `engine/` and `pokerStats/learn/`, described under "Rust engine" below.
+
+Everything from "Key data types" on, and the `reference/` files, describe the first version (screen reading and the old trainers). It is kept for reference and is not being worked on;
+reading or operating tables on real poker sites is out of scope.
 
 ---
 
@@ -45,6 +44,8 @@ The source of truth for game rules. Exact No-Limit Hold'em for 2-9 players, inte
 `pokerStats/learn/net.py` follow it).
 
 - `engine/src/game.rs` — `State`: blinds, turn order, min-raise, reopening, side pots, payoffs.
+- `engine/src/table.rs` — prize money (independent chip model), random prize structures, and each seat's
+  remembered habits. Results in prize-money hands are scaled so that winner-takes-all equals chips.
 - `engine/src/eval.rs` — 5-7 card evaluator. Cards are `0..52`, `rank = c // 4`, `suit = c % 4`
   in `"23456789TJQKA"` x `"cdhs"` order.
 - `engine/src/python.rs` — `Game(stacks, deck, button, sb, bb)` for one table with an explicit
@@ -55,10 +56,13 @@ The source of truth for game rules. Exact No-Limit Hold'em for 2-9 players, inte
   `observe`; `random_playouts` for benchmarking.
 - Actions: `0` fold, `1` check/call, `2` raise-to `amount` (total street commitment). Any amount
   between `min_raise_to` and `max_raise_to` is legal; sizing menus live in `pokerStats/sizing.py`.
-- `engine/src/solve.rs` — `Solver`: heads-up turn/river solver for whole ranges (discounted regret
-  minimisation). From Python: `Solver(game, ranges, path)`, `.run(n)`, `.strategy(path)`,
+- `engine/src/solve.rs` — `Solver`: solves the turn/river for whole ranges once two players are left, at any table size
+  (discounted regret minimisation). With a `LeafNet` it also solves the flop, stopping where the turn is dealt
+  (`engine/src/flop.rs`). From Python: `Solver(game, ranges, path)`, `.run(n)`, `.strategy(path)`,
   `.exploitability()`. Checked in `engine/tests/solver.rs`, including a spot with an exact answer;
   `cargo run --release --bin solve_bench` prints turn solve times and accuracy.
+- `engine/src/odds.rs` — hand strength, chance to end up best and outs, given to the network by `net.to_tensors`
+  (`pokerengine.card_odds`). The share against the real opposing hands goes only to the value estimate, never to the policy.
 - `engine/tests/rules.rs` — one test per rule. `tests/engine_diff.py` replays random hands
   against PokerKit. Run both after any change to `game.rs`.
 - After editing `engine/src`, run `make engine` to rebuild it into the environment.
@@ -76,6 +80,9 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `selfplay.py` — `Config`, `Trainer`: PPO over thousands of tables, reward = the seat's hand
   result in BB (all-ins scored by average over runouts), no shaping. Every seat is the current network
   (`pool_fraction` > 0 would add past versions; off by default). Exploration and learning rate fall over the run.
+  `--all-formats` adds antes, 5-300 BB stacks, prize money, and tables where some seats are the current network
+  with a habit (`style_share`); their play is not learned from.
+  Too much exploration makes a strong network worse: 0.035 within minutes, 0.015 within half an hour; `--pot-scale 0.5` helped (see `docs/PLAN.md`).
 - `envs.py` — `MixedEnv`: tables of different sizes (2-9 players) stepped in one batch, so one
   network trains on every size. `Config.players` is an int or a list; `DEFAULT_MIX` sets the shares.
 - `evaluate.py` — `versus_simple` (always-call, random, another net), `versus_bots`, `probe`, `report`.
@@ -89,24 +96,56 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   `python -m pokerStats.learn.highlights --model CHECKPOINT --players 6` (`--text` prints them,
   `--replay FILE` shows saved ones). `TableView.play_hand(deck=, button=, title=)` fixes the deal.
 - `search.py` — `SearchAgent`: the network plays preflop and flop while both sides' ranges are tracked;
-  the turn and river are solved. Heads-up only. The CLI plays it against the same network without search:
-  `python -m pokerStats.learn.search --model CHECKPOINT --decks 2000 [--first-street 3]`.
+  streets that begin with two players are solved from the turn on (from the flop with `--leaf`). The CLI plays it against the same network without search:
+  `python -m pokerStats.learn.search --model CHECKPOINT --decks 2000 [--players 6] [--first-street 3]`.
+- `leaks.py` — river leak test: what a perfect opponent wins from a network's river play on the fixed spots in
+  `models/river_spots.json`, with no card luck. Judge networks by this and by matches; matches alone misled us.
+  `python -m pokerStats.learn.leaks --models A.pt B.pt` (add `--street turn --count 40` for the turn and river; slow).
+- `skills.py` — skills exam (`make skills MODEL=...`): how often a network bluffs, traps, catches bluffs and folds on the river,
+  how often balanced play does, and what the difference costs. Every new network takes it, with `leaks.py` and matches.
+- `imagine.py` — thinking ahead where the solver cannot go (before the flop, three or more players): deals the others hands from how they
+  played, tries every option, leans towards what earned more. `SearchAgent(worlds=128)`; cash games only, off by default. +62 ± 15 BB/100 at 6 players against its own network.
+- `preflop.py` — exam for play before the flop (`make preflop MODEL=...`): real spots replayed with every option on the same cards; says what
+  better choices would have earned and whether the network ever tries them. `train --options 0.005` keeps every option tried, fading out.
+- `critic.py` — the judge (`train --judge`): a value for every action and seat, for less noisy lessons.
+- `reading.py` — training only: the network also guesses the opponent's strength from their betting (`train --reading 0.1`).
+- `train --other-cards 4 --preflop-carry 0.3` — the reward without card luck: each flop, turn and river is compared with
+  others that could have come, and play before the flop is judged mostly by the value of the flop it reaches.
+  `--later-carry 0.3` does the same for the flop and turn. The value estimate always learns from real results, never from the quieter reward.
+- `anchor.py` — stops self-play from circling: updates are pulled towards a slow average of the network (`--anchor 0.2`),
+  saved beside the run as `*_avg.pt`, which is the network to keep.
+- `think.py` — learning from its own thinking: hands of self-play that get down to two players are solved from the
+  flop, turn or river, and every decision of the solve becomes a lesson for 128 hands (`make lessons MODEL=...`; the flop needs
+  a `--leaf` network). `train --thoughts FOLDER` copies them beside self-play and picks up new files as they arrive;
+  `--reward-share` lowers the weight of chips won and lost on the streets they teach. Lesson files hold card odds and
+  must be made again when the network inputs change.
+- `leaf.py` — the small network that values hands at the end of the flop, learned from solved turns (`collect`, `train`).
+- `tournament.py` — whole single-table tournaments between two networks. `scripts/exam_formats.py NEW OLD` compares
+  two networks at every table size and format.
+- `scripts/average.py` — keeps a running average of a network while it trains (`*_avg.pt`), stronger than the latest
+  version when self-play circles.
+- `scripts/duel.py NEW OLD` (`make duel`) — cash and prize matches at 2, 6 and 9 players. `scripts/ahead.py` — what thinking ahead (`imagine.py`) is worth on the
+  same cards. `make speed` — training speed of this computer.
+- `scripts/referee.py` — scores a run against a reference network while it trains, keeps the strongest version
+  (`*_best.pt`) and stops the run after two clear losses in a row. Use it for every long run. The training log's
+  `explained` (share of results the value estimate predicts), `change` (KL per update) and `clipped` show its health.
 - `slumbot.py` — heads-up match against Slumbot's public API:
   `python -m pokerStats.learn.slumbot --model CHECKPOINT --hands 2000 [--search]`.
 - `train.py` — CLI: `make train-mini`, or `python -m pokerStats.learn.train --players 2 --minutes 30`.
   `--players 2 3 4 5 6 7 8 9` (`make train-all`) trains one network for all table sizes; `--resume` continues
   a run exactly where it stopped (checkpoints hold the optimiser and schedule); `--weights-only` starts a new
-  schedule from its weights. `make train-more` starts or continues the long run (`checkpoints/self1.pt`).
+  schedule from its weights. `make train-more` starts or continues the long run (`checkpoints/next.pt`).
 
 `scripts/gpu_train.sh MINUTES [CHECKPOINT]` sets up a fresh Linux GPU machine and trains all table
 sizes with a larger network. Finished networks go in `models/` (in git, under 50 MB each); work in
 progress stays in `checkpoints/`, which is gitignored. Only add a network once it is finished: every version stays
-in the history. `models/all_sizes_9.pt` is the reference (335.6M hands, all table sizes).
+in the history. `models/all_sizes_9.pt` is the reference (335.6M hands, all table sizes). `models/quiet_9.pt` is the best so far (`taught_9.pt` is the one before it);
+`models/leaf.pt` values hands at the end of the flop for search.
 
 Tests: `tests/test_learn.py`, `tests/test_search.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
 `pokerStats/rl/poker_env.py`, whose betting rules are wrong; do not build new work on it.
 
-The current plan, status and how to resume on another computer are in `docs/PLAN.md`; keep it up to date.
+How to resume on another computer is in `HANDOFF.md`, the plan and all measurements in `docs/PLAN.md`; keep both up to date.
 
 ### Reference folder policy
 `reference/` is the target architecture — read-only source of truth. When modifying code in `pokerStats/`, use reference files for data types, interfaces, and patterns. Do not copy them directly — adapt their logic to the existing `pokerStats/` structure. Example: `"refactor pokerStats/detector.py to use the GameState interface from reference/pokerstars_detector.py"`

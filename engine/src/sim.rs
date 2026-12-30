@@ -102,7 +102,7 @@ pub fn random_playouts(hands: u64, n: usize, sb: i64, bb: i64, stack: i64, seed:
     let mut checksum = 0i64;
     for h in 0..hands {
         let cards = deal(&mut rng, 2 * n + 5);
-        let mut state = State::new_unchecked(n, sb, bb, (h % n as u64) as usize, &stacks[..n], &cards[..2 * n + 5]);
+        let mut state = State::new_unchecked(n, sb, bb, 0, (h % n as u64) as usize, &stacks[..n], &cards[..2 * n + 5]);
         while !state.done {
             let a = random_action(&state, &mut rng);
             state.apply(a).expect("legal action");

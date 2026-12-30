@@ -1,4 +1,5 @@
-//! Heads-up solver for the rest of a hand, from the turn or the river.
+//! Heads-up solver for the rest of a hand, from the turn or the river, or for the flop with a
+//! network's estimate of what each hand is worth once the turn comes (`flop.rs`).
 //!
 //! Both players' possible hands (ranges) are solved at once with discounted counterfactual regret
 //! minimisation: the hand is played against itself many times, every hand of both ranges moving
@@ -11,6 +12,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use crate::eval::evaluate;
+use crate::flop::{Flop, LeafNet};
 use crate::game::{Action, State};
 
 pub const COMBOS: usize = 1326;
@@ -47,7 +49,18 @@ enum Node {
     Fold { winner: usize, amount: f32 },
     Showdown { amount: f32, table: Arc<Showdown> },
     Chance { children: Vec<(u8, Node)> },
+    /// All-in on the flop: exact odds over every turn and river.
+    AllIn { amount: f32, flop: Arc<Flop> },
+    /// The flop betting is over and the turn is next.
+    Leaf { pot: f32, depth: f32, first: usize, flop: Arc<Flop>, net: Arc<LeafNet> },
     Act { player: usize, actions: Vec<Action>, children: Vec<Node>, regret: Vec<f32>, sum: Vec<f32> },
+}
+
+/// One step down the tree: an action, or the card dealt.
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    Act(Action),
+    Card(u8),
 }
 
 pub struct Solver {
@@ -56,7 +69,13 @@ pub struct Solver {
     reach: [Vec<f32>; 2],
     /// Total weight of hand pairs that do not share a card.
     pairs: f64,
+    live: [usize; 2],
+    /// Half of what players no longer in the hand left in the pot.
+    dead: f32,
     iterations: u32,
+    /// How often a player does something at random instead, while solving. Balanced play then also
+    /// has an answer to actions it would never see; `exploitability` does not count the slips.
+    pub slip: f32,
 }
 
 struct Builder<'a> {
@@ -66,6 +85,9 @@ struct Builder<'a> {
     first_street: usize,
     /// Board cards known at the root.
     board_len: usize,
+    /// The two seats still in the hand; player 0 of the tree is the lower one.
+    live: [usize; 2],
+    flop: Option<(Arc<Flop>, Arc<LeafNet>)>,
 }
 
 impl Builder<'_> {
@@ -147,9 +169,15 @@ impl Builder<'_> {
 
     fn build(&mut self, s: State, raises: usize, forced: &[Action]) -> Node {
         if s.done {
-            let amount = s.total[0].min(s.total[1]) as f32;
+            // Both have put in the same by now, so winning is worth half the pot more than splitting it
+            // and losing half the pot less. Chips from players who folded earlier add the same constant
+            // to every result, which changes no decision (`values` adds it back).
+            let amount = s.pot() as f32 / 2.0;
             if !s.showdown {
-                return Node::Fold { winner: s.folded[0] as usize, amount };
+                return Node::Fold { winner: s.folded[self.live[0]] as usize, amount };
+            }
+            if let Some((flop, _)) = &self.flop {
+                return Node::AllIn { amount, flop: flop.clone() };
             }
             if s.runout_from == Some(4) {
                 return self.chance(&s, |b, dealt| Node::Showdown { amount, table: b.table(&dealt.board) });
@@ -164,13 +192,18 @@ impl Builder<'_> {
                 next.apply(a).expect("legal action");
                 let rest = if forced.first() == Some(&a) { &forced[1..] } else { &[] };
                 if !next.done && next.street > s.street {
+                    if let Some((flop, net)) = &self.flop {
+                        let pot = next.pot() as f32;
+                        let behind = next.stack[self.live[0]].min(next.stack[self.live[1]]) as f32;
+                        return Node::Leaf { pot, depth: behind / pot, first: (next.to_act == self.live[1]) as usize, flop: flop.clone(), net: net.clone() };
+                    }
                     return self.chance(&next, |b, dealt| b.build(dealt, 0, &[]));
                 }
                 self.build(next, raises + matches!(a, Action::RaiseTo(_)) as usize, rest)
             })
             .collect();
         let size = actions.len() * self.hands.len();
-        Node::Act { player: s.to_act, actions, children, regret: vec![0.0; size], sum: vec![0.0; size] }
+        Node::Act { player: (s.to_act == self.live[1]) as usize, actions, children, regret: vec![0.0; size], sum: vec![0.0; size] }
     }
 }
 
@@ -195,7 +228,7 @@ fn card_weights(opp: &[f32]) -> ([f32; 52], f32) {
 }
 
 /// Weight of opponent hands sharing no card with each of ours, times `scale`.
-fn fold_value(opp: &[f32], scale: f32) -> Vec<f32> {
+pub(crate) fn fold_value(opp: &[f32], scale: f32) -> Vec<f32> {
     let (card, total) = card_weights(opp);
     let mut out = vec![0f32; opp.len()];
     let (mut start, mut hi) = (0, 1);
@@ -285,18 +318,48 @@ fn combine_rivers(hands: &[[u8; 2]], parts: Vec<(u8, Vec<f32>)>) -> Vec<f32> {
     out
 }
 
+/// Hands left on a flop. Flop trees have no river cards to share out between cores, so there the
+/// work is split by action instead.
+const FLOP_HANDS: usize = 1176;
+
+fn scaled(mut values: Vec<f32>, by: f32) -> Vec<f32> {
+    values.iter_mut().for_each(|v| *v *= by);
+    values
+}
+
+fn leaf_value(node: &Node, me: usize, mine: &[f32], opp: &[f32]) -> Vec<f32> {
+    let Node::Leaf { pot, depth, first, flop, net } = node else { unreachable!("not a leaf") };
+    let ranges = if me == 0 { [mine, opp] } else { [opp, mine] };
+    scaled(net.leaf(flop, ranges, *depth, *first, me), *pot)
+}
+
+fn each_child(
+    children: &mut [Node],
+    strategy: &[f32],
+    n: usize,
+    one: impl Fn((&mut Node, &[f32])) -> Vec<f32> + Sync + Send,
+) -> Vec<Vec<f32>> {
+    if n == FLOP_HANDS {
+        children.par_iter_mut().zip(strategy.par_chunks_exact(n)).map(one).collect()
+    } else {
+        children.iter_mut().zip(strategy.chunks_exact(n)).map(one).collect()
+    }
+}
+
 /// One pass updating player `me`; returns each hand's value against the opponent's reach.
-fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32], t: f32) -> Vec<f32> {
+fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32], t: f32, slip: f32) -> Vec<f32> {
     let n = hands.len();
     match node {
         Node::Fold { winner, amount } => fold_value(opp, if *winner == me { *amount } else { -*amount }),
         Node::Showdown { amount, table } => showdown_value(table, opp, *amount),
+        Node::AllIn { amount, flop } => scaled(flop.against(opp), *amount),
+        Node::Leaf { .. } => leaf_value(node, me, mine, opp),
         Node::Chance { children } => {
             let parts = children
                 .par_iter_mut()
                 .map(|(c, child)| {
                     let (m, o) = (without_card(hands, mine, *c), without_card(hands, opp, *c));
-                    (*c, train(child, hands, me, &m, &o, t))
+                    (*c, train(child, hands, me, &m, &o, t, slip))
                 })
                 .collect();
             combine_rivers(hands, parts)
@@ -305,14 +368,19 @@ fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32
             let strategy = normalised(regret, n);
             let mut value = vec![0f32; n];
             if *player != me {
-                for (child, s) in children.iter_mut().zip(strategy.chunks_exact(n)) {
-                    add(&mut value, &train(child, hands, me, mine, &times(opp, s), t));
+                // Now and then the opponent slips and does anything, so no decision is left unprepared.
+                let floor = slip / children.len() as f32;
+                let slipped: Vec<f32> = strategy.iter().map(|s| (1.0 - slip) * s + floor).collect();
+                let one = |(child, s): (&mut Node, &[f32])| train(child, hands, me, mine, &times(opp, s), t, slip);
+                for v in each_child(children, &slipped, n, one) {
+                    add(&mut value, &v);
                 }
                 return value;
             }
             let mut by_action = Vec::with_capacity(regret.len());
-            for (child, s) in children.iter_mut().zip(strategy.chunks_exact(n)) {
-                let v = train(child, hands, me, &times(mine, s), opp, t);
+            let one = |(child, s): (&mut Node, &[f32])| train(child, hands, me, &times(mine, s), opp, t, slip);
+            let parts = each_child(children, &strategy, n, one);
+            for (v, s) in parts.into_iter().zip(strategy.chunks_exact(n)) {
                 add(&mut value, &times(&v, s));
                 by_action.extend_from_slice(&v);
             }
@@ -333,16 +401,22 @@ fn train(node: &mut Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32
 }
 
 /// Values for player `me` against the opponent's average strategy: playing the best reply with
-/// `best`, otherwise playing our own average strategy.
-fn respond(node: &Node, hands: &[[u8; 2]], me: usize, opp: &[f32], best: bool) -> Vec<f32> {
+/// `best`, otherwise playing our own average strategy. `mine` is our average strategy's reach; only
+/// the estimates at the end of the flop use it.
+fn respond(node: &Node, hands: &[[u8; 2]], me: usize, mine: &[f32], opp: &[f32], best: bool) -> Vec<f32> {
     let n = hands.len();
     match node {
         Node::Fold { winner, amount } => fold_value(opp, if *winner == me { *amount } else { -*amount }),
         Node::Showdown { amount, table } => showdown_value(table, opp, *amount),
+        Node::AllIn { amount, flop } => scaled(flop.against(opp), *amount),
+        Node::Leaf { .. } => leaf_value(node, me, mine, opp),
         Node::Chance { children } => {
             let parts = children
                 .par_iter()
-                .map(|(c, child)| (*c, respond(child, hands, me, &without_card(hands, opp, *c), best)))
+                .map(|(c, child)| {
+                    let (m, o) = (without_card(hands, mine, *c), without_card(hands, opp, *c));
+                    (*c, respond(child, hands, me, &m, &o, best))
+                })
                 .collect();
             combine_rivers(hands, parts)
         }
@@ -351,10 +425,10 @@ fn respond(node: &Node, hands: &[[u8; 2]], me: usize, opp: &[f32], best: bool) -
             let mut value = vec![if best && *player == me { f32::MIN } else { 0.0 }; n];
             for (child, s) in children.iter().zip(strategy.chunks_exact(n)) {
                 if *player != me {
-                    add(&mut value, &respond(child, hands, me, &times(opp, s), best));
+                    add(&mut value, &respond(child, hands, me, mine, &times(opp, s), best));
                     continue;
                 }
-                let v = respond(child, hands, me, opp, best);
+                let v = respond(child, hands, me, &times(mine, s), opp, best);
                 for k in 0..n {
                     value[k] = if best { value[k].max(v[k]) } else { value[k] + v[k] * s[k] };
                 }
@@ -365,12 +439,14 @@ fn respond(node: &Node, hands: &[[u8; 2]], me: usize, opp: &[f32], best: bool) -
 }
 
 impl Solver {
-    /// `state` is a heads-up hand on the turn or river. `ranges` gives each seat's weight for all
+    /// `state` is a hand with two players left, both with chips, at any table size, on the turn or river, or on the flop if `leaf` is given. `ranges` gives the weight of each
+    /// of the two (lower seat first) for all
     /// 1326 hands (`combo_index` order); hands using a board card are ignored. `path` lists
     /// actions already taken from `state`; their exact sizes are included in the tree.
-    pub fn new(state: &State, ranges: [&[f32]; 2], menu: &Menu, path: &[Action]) -> Result<Solver, String> {
-        if state.n != 2 || state.done || state.street < 2 {
-            return Err("the solver needs a heads-up hand in progress on the turn or river".into());
+    pub fn new(state: &State, ranges: [&[f32]; 2], menu: &Menu, path: &[Action], leaf: Option<Arc<LeafNet>>) -> Result<Solver, String> {
+        let live: Vec<usize> = (0..state.n).filter(|&j| !state.folded[j]).collect();
+        if live.len() != 2 || state.done || state.street < if leaf.is_some() { 1 } else { 2 } {
+            return Err("the solver needs a hand in progress between two players on the turn or river (or the flop, with a leaf network)".into());
         }
         if ranges.iter().any(|r| r.len() != COMBOS || r.iter().any(|w| !w.is_finite() || *w < 0.0)) {
             return Err(format!("each range needs {COMBOS} finite weights of zero or more"));
@@ -404,22 +480,25 @@ impl Solver {
         if pairs <= 1e-9 {
             return Err("the two ranges cannot be held at the same time".into());
         }
-        let mut builder = Builder { menu, hands: &hands, tables: HashMap::new(), first_street: state.street, board_len: board.len() };
+        let flop = leaf.filter(|_| state.street == 1).map(|net| (Arc::new(Flop::new(board)), net));
+        let live = [live[0], live[1]];
+        let dead = (0..state.n).filter(|j| !live.contains(j)).map(|j| state.total[j]).sum::<i64>() as f32 / 2.0;
+        let mut builder = Builder { menu, flop, live, hands: &hands, tables: HashMap::new(), first_street: state.street, board_len: board.len() };
         let root = builder.build(state.clone(), 0, path);
-        Ok(Solver { root, hands, reach, pairs, iterations: 0 })
+        Ok(Solver { root, hands, reach, pairs, live, dead, iterations: 0, slip: 0.0 })
     }
 
     pub fn run(&mut self, iterations: u32) {
         for _ in 0..iterations {
             self.iterations += 1;
             for me in 0..2 {
-                train(&mut self.root, &self.hands, me, &self.reach[me], &self.reach[1 - me], self.iterations as f32);
+                train(&mut self.root, &self.hands, me, &self.reach[me], &self.reach[1 - me], self.iterations as f32, self.slip);
             }
         }
     }
 
     fn total(&self, me: usize, best: bool) -> f64 {
-        let v = respond(&self.root, &self.hands, me, &self.reach[1 - me], best);
+        let v = respond(&self.root, &self.hands, me, &self.reach[me], &self.reach[1 - me], best);
         v.iter().zip(&self.reach[me]).map(|(&a, &b)| a as f64 * b as f64).sum::<f64>() / self.pairs
     }
 
@@ -428,19 +507,105 @@ impl Solver {
         (self.total(0, true) + self.total(1, true)) / 2.0
     }
 
-    /// Seat 0's average result in chips, counted from the start of the hand.
+    /// The lower seat's average result in chips, counted from the start of the hand.
     pub fn value(&self) -> f64 {
-        self.total(0, false)
+        self.total(0, false) + self.dead as f64
+    }
+
+    /// Each hand's average result in chips at the root for `player` (0 or 1, the lower
+    /// seat first), both sides playing the average
+    /// strategy, by `combo_index`. Zero for hands that cannot be held.
+    pub fn values(&self, player: usize) -> Vec<f32> {
+        let v = respond(&self.root, &self.hands, player, &self.reach[player], &self.reach[1 - player], false);
+        let weight = fold_value(&self.reach[1 - player], 1.0);
+        let mut out = vec![0f32; COMBOS];
+        for (k, h) in self.hands.iter().enumerate() {
+            if weight[k] > 1e-9 {
+                out[combo_index(h[0], h[1])] = v[k] / weight[k] + self.dead;
+            }
+        }
+        out
+    }
+
+    /// What each action is worth in chips to each hand of the player to act after `path`, as actions x 1326,
+    /// both sides playing the average strategy from there on. Only differences between actions of one hand
+    /// have a meaning. Hands that cannot be held, or never against this opponent, get zero.
+    pub fn action_values(&self, path: &[Step]) -> Option<Vec<f32>> {
+        let n = self.hands.len();
+        let (mut node, mut reach) = (&self.root, self.reach.clone());
+        for step in path {
+            node = match (node, step) {
+                (Node::Act { player, actions, children, sum, .. }, Step::Act(a)) => {
+                    let i = actions.iter().position(|b| b == a)?;
+                    reach[*player] = times(&reach[*player], &normalised(sum, n)[i * n..(i + 1) * n]);
+                    &children[i]
+                }
+                (Node::Chance { children }, Step::Card(c)) => {
+                    reach = reach.map(|r| without_card(&self.hands, &r, *c));
+                    &children.iter().find(|(card, _)| card == c)?.1
+                }
+                _ => return None,
+            }
+        }
+        let Node::Act { player, children, sum, .. } = node else { return None };
+        let (mine, opp) = (&reach[*player], &reach[1 - *player]);
+        let (strategy, weight) = (normalised(sum, n), fold_value(opp, 1.0));
+        let floor = 1e-6 * opp.iter().sum::<f32>();
+        let mut out = vec![0f32; children.len() * COMBOS];
+        for (a, (child, s)) in children.iter().zip(strategy.chunks_exact(n)).enumerate() {
+            let v = respond(child, &self.hands, *player, &times(mine, s), opp, false);
+            for (k, h) in self.hands.iter().enumerate() {
+                if weight[k] > floor {
+                    out[a * COMBOS + combo_index(h[0], h[1])] = v[k] / weight[k];
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Replaces the average strategy at the decision after `path` (probabilities as actions x 1326, in
+    /// the order `strategy` gives them), so that `exploitability` measures somebody else's play.
+    pub fn set_strategy(&mut self, path: &[Step], probs: &[f32]) -> Result<(), String> {
+        let mut node = &mut self.root;
+        for step in path {
+            node = match (node, step) {
+                (Node::Act { actions, children, .. }, Step::Act(a)) => {
+                    let i = actions.iter().position(|b| b == a).ok_or("the path is not in the tree")?;
+                    &mut children[i]
+                }
+                (Node::Chance { children }, Step::Card(c)) => {
+                    &mut children.iter_mut().find(|(card, _)| card == c).ok_or("that card cannot come")?.1
+                }
+                _ => return Err("the path is not in the tree".into()),
+            };
+        }
+        let Node::Act { actions, sum, .. } = node else { return Err("no decision after this path".into()) };
+        if probs.len() != actions.len() * COMBOS || probs.iter().any(|p| !p.is_finite() || *p < 0.0) {
+            return Err(format!("expected {} x {COMBOS} probabilities", actions.len()));
+        }
+        let n = self.hands.len();
+        for a in 0..actions.len() {
+            for (k, h) in self.hands.iter().enumerate() {
+                sum[a * n + k] = probs[a * COMBOS + combo_index(h[0], h[1])];
+            }
+        }
+        Ok(())
     }
 
     /// The decision after `path`: (seat to act, actions, probabilities as actions x 1326).
     /// Hands that cannot be held get probability zero. `None` if the path leaves the first street
     /// or the tree.
     pub fn strategy(&self, path: &[Action]) -> Option<(usize, Vec<Action>, Vec<f32>)> {
+        self.strategy_at(&path.iter().map(|&a| Step::Act(a)).collect::<Vec<_>>())
+    }
+
+    /// Like `strategy`, for any street of the tree: the path may include the river card.
+    pub fn strategy_at(&self, path: &[Step]) -> Option<(usize, Vec<Action>, Vec<f32>)> {
         let mut node = &self.root;
-        for a in path {
-            match node {
-                Node::Act { actions, children, .. } => node = &children[actions.iter().position(|b| b == a)?],
+        for step in path {
+            node = match (node, step) {
+                (Node::Act { actions, children, .. }, Step::Act(a)) => &children[actions.iter().position(|b| b == a)?],
+                (Node::Chance { children }, Step::Card(c)) => &children.iter().find(|(card, _)| card == c)?.1,
                 _ => return None,
             }
         }
@@ -453,6 +618,6 @@ impl Solver {
                 out[a * COMBOS + combo_index(h[0], h[1])] = probs[a * n + k];
             }
         }
-        Some((*player, actions.clone(), out))
+        Some((self.live[*player], actions.clone(), out))
     }
 }

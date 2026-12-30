@@ -1,12 +1,13 @@
-# Rebuild report — 24 Dec 2026
+# Report: how the player got here (24 to 30 December 2026)
 
-Everything is on `main`. The current plan is `docs/PLAN.md`; section 10 has the latest results.
+Everything is on `main`. To continue the work, read `HANDOFF.md`; the plan and all measurements are in `docs/PLAN.md`. Sections 1 to 10 were written as the work
+went on, so their "still to do" remarks are history; section 11 is the latest.
 
 ## Where it stands
 
-The simulator is now exact and fast, raises can be any size, and a new self-play learner beats
-every baseline bot after one night on the Mac. It is not yet at expert
-level: against Slumbot, the public heads-up reference bot, it loses 40 BB/100 (± 24, 4,500 hands).
+The simulator is exact and fast, one network plays 2 to 9 players with any bet size, and it learns from self-play and from hands it solved itself. It is clearly better than
+every earlier version, and close to balanced play on the river. **It is not proven to be at professional level**: with search it is about level with Slumbot, the public two-player
+reference bot, and it has not played strong humans.
 
 ## Done
 
@@ -105,26 +106,6 @@ it has learned position without being told.
 
 Hourly readings are appended to `checkpoints/progress.log` while a run is tracked.
 
-## To do, in order
-
-1. **All-sizes agent.** A 20-hour pure self-play run is in progress (`checkpoints/all_sizes.pt`).
-   Re-measure against Slumbot when it ends; the six-player-only run was stopped at 2.2M hands
-   (`six_2M.pt`) in favour of this one.
-2. **Long heads-up run on a rented GPU.** The Mac run saw 147M hands; published agents of this kind
-   train on billions. Same script: `python -m pokerStats.learn.train --players 2 --minutes N
-   --tables 16384 --device cuda`. Likely also a larger network. Not started.
-3. **Exploitability check.** A local best-response test, so strength is not judged only by who it
-   happens to beat. Not started.
-4. **Search at decision time** (the other half of an "Alpha" agent): track the range of hands each
-   player can hold and solve the rest of the hand from the turn onward, then extend to the flop
-   with the network's value estimates. Not started; it is the largest remaining piece.
-5. **Opponent memory** across hands, to adapt to player types. Not started.
-6. **Cleanup.** `pokerStats/rl/` and `pokerStats/cfr/` (old trainers on the wrong rules), their
-   tests and old scripts are still in the repo. One old test already fails
-   (`tests/test_renderer.py::test_render_table_output`). Delete once you agree the new learner
-   replaces them; `equity/` and `reference/` stay.
-7. **Commit.** Everything is uncommitted on `engine-rewrite`.
-
 ## Not part of this work
 
 Reading or operating real PokerStars tables. The engine, training and evaluation are in scope; the
@@ -165,3 +146,14 @@ Still to do: long Slumbot match, larger network on a GPU, search at decision tim
 - **Trainer fixed.** Exploration bonus 0.05 falling to 0.01 (it was 0.008 to 0.002), a learning rate that falls
   tenfold, no past versions as opponents, and checkpoints that continue exactly after a restart. A 10-hour run at
   all table sizes started on 29 Dec (`checkpoints/self1.pt`); no strength result yet.
+
+### 11. Finding out what held it back (29-30 Dec)
+- **Self-play went in circles.** Fixed by pulling every update towards a slow average of the network (`anchor.py`).
+- **Matches between our own networks misled us**, so there are now tests that do not depend on who it plays: the river and turn leak (`leaks.py`), the skills exam (`skills.py`) and
+  the exam for play before the flop (`preflop.py`).
+- **Learning from solved hands** (`think.py`) cut the river leak from 17.3% to 10.5% of the pot and the turn leak from 35.5% to 23.3% in one night.
+- **The reward was mostly card luck.** Comparing each flop, turn and river with others that could have come, and judging play before the flop mostly by the flop it reaches, made
+  decisions about five times clearer to learn from. Same start, same 100 minutes: it gained more than the old reward in all five matches.
+- **Options had died out.** The network almost never re-raised a re-raise, and learning from play alone cannot bring back something it never tries. That cost about 200 BB/100 at 6 players.
+  A push that keeps every option tried, and fades out during the run, brought them back.
+- **Thinking ahead before the flop and with three or more players** (`imagine.py`) is built and wins +62 ± 15 BB/100 at 6 players against its own network; not yet tested against a different one.

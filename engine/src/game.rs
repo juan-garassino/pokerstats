@@ -1,6 +1,7 @@
 //! No-Limit Texas Hold'em state machine for 2 to 9 players. Chips are integers.
 //!
 //! Rules implemented:
+//! - Antes are paid by everyone before the blinds and do not count towards the bet to match.
 //! - Heads-up the button posts the small blind, acts first preflop and last postflop.
 //! - A betting round ends only when every player who can act has acted and matched the bet.
 //! - Minimum raise is the size of the largest bet or raise so far in the round (1 BB to open).
@@ -48,6 +49,7 @@ pub struct State {
     pub n: usize,
     pub sb: i64,
     pub bb: i64,
+    pub ante: i64,
     pub button: usize,
     pub stack: [i64; MAX_PLAYERS],
     /// Chips committed on the current street.
@@ -75,11 +77,27 @@ pub struct State {
 impl State {
     /// Start a hand. `deck` supplies hole cards for seats 0..n (two each) and then five board cards.
     pub fn new(n: usize, sb: i64, bb: i64, button: usize, stacks: &[i64], deck: &[u8]) -> Result<State, String> {
+        State::with_ante(n, sb, bb, 0, button, stacks, deck)
+    }
+
+    /// `new` where every player also pays `ante`.
+    pub fn with_ante(
+        n: usize,
+        sb: i64,
+        bb: i64,
+        ante: i64,
+        button: usize,
+        stacks: &[i64],
+        deck: &[u8],
+    ) -> Result<State, String> {
         if !(2..=MAX_PLAYERS).contains(&n) {
             return Err(format!("players must be 2..={MAX_PLAYERS}, got {n}"));
         }
         if sb <= 0 || bb < sb {
             return Err(format!("blinds must satisfy 0 < sb <= bb, got {sb}/{bb}"));
+        }
+        if ante < 0 {
+            return Err(format!("the ante cannot be negative, got {ante}"));
         }
         if button >= n || stacks.len() != n {
             return Err("button or stacks do not match the player count".into());
@@ -97,16 +115,18 @@ impl State {
             }
             seen |= 1 << c;
         }
-        Ok(State::new_unchecked(n, sb, bb, button, stacks, deck))
+        Ok(State::new_unchecked(n, sb, bb, ante, button, stacks, deck))
     }
 
     /// `new` without input validation, for callers that deal from a shuffled deck.
     #[inline]
-    pub fn new_unchecked(n: usize, sb: i64, bb: i64, button: usize, stacks: &[i64], deck: &[u8]) -> State {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_unchecked(n: usize, sb: i64, bb: i64, ante: i64, button: usize, stacks: &[i64], deck: &[u8]) -> State {
         let mut s = State {
             n,
             sb,
             bb,
+            ante,
             button,
             stack: [0; MAX_PLAYERS],
             bet: [0; MAX_PLAYERS],
@@ -126,7 +146,8 @@ impl State {
             payoff: [0; MAX_PLAYERS],
         };
         for i in 0..n {
-            s.stack[i] = stacks[i];
+            s.total[i] = ante.min(stacks[i]);
+            s.stack[i] = stacks[i] - s.total[i];
             s.hole[i] = [deck[2 * i], deck[2 * i + 1]];
         }
         s.board.copy_from_slice(&deck[2 * n..2 * n + 5]);
@@ -420,43 +441,51 @@ impl State {
         self.done = true;
     }
 
-    /// Like `expected_payoff`, but when more than two cards are still to come it averages
-    /// `samples` random runouts instead of enumerating them all (unbiased, much cheaper).
-    pub fn expected_payoff_sampled(&self, rng: &mut crate::sim::Rng, samples: usize) -> [f64; MAX_PLAYERS] {
+    /// Calls `see` with the chips each player collects on `samples` random runouts of a finished
+    /// hand, or once with the real result if no cards were left to come when betting ended.
+    pub fn each_runout(&self, rng: &mut crate::sim::Rng, samples: usize, mut see: impl FnMut(&[i64; MAX_PLAYERS])) {
         let known = match (self.done && self.showdown, self.runout_from) {
-            (true, Some(k)) if k < 3 && samples > 0 => k,
-            _ => return self.expected_payoff(),
+            (true, Some(k)) if samples > 0 => k,
+            (true, _) => return see(&self.winnings(Some(&self.board))),
+            _ => return see(&self.winnings(None)),
         };
         let mut used = 0u64;
-        for j in 0..self.n {
-            if !self.folded[j] {
-                used |= 1 << self.hole[j][0] | 1 << self.hole[j][1];
-            }
+        for j in (0..self.n).filter(|&j| !self.folded[j]) {
+            used |= 1 << self.hole[j][0] | 1 << self.hole[j][1];
         }
         for &c in &self.board[..known] {
             used |= 1 << c;
         }
         let mut live = [0u8; 52];
         let mut count = 0;
-        for c in 0..52u8 {
-            if used & (1 << c) == 0 {
-                live[count] = c;
-                count += 1;
-            }
+        for c in (0..52u8).filter(|&c| used & (1 << c) == 0) {
+            live[count] = c;
+            count += 1;
         }
         let mut board = self.board;
-        let mut sum = [0i64; MAX_PLAYERS];
         for _ in 0..samples {
             for k in known..5 {
                 let pick = (k - known) + rng.below((count - (k - known)) as u64) as usize;
                 live.swap(k - known, pick);
                 board[k] = live[k - known];
             }
-            let won = self.winnings(Some(&board));
-            for j in 0..self.n {
-                sum[j] += won[j];
-            }
+            see(&self.winnings(Some(&board)));
         }
+    }
+
+    /// Like `expected_payoff`, but when more than two cards are still to come it averages
+    /// `samples` random runouts instead of enumerating them all (unbiased, much cheaper).
+    pub fn expected_payoff_sampled(&self, rng: &mut crate::sim::Rng, samples: usize) -> [f64; MAX_PLAYERS] {
+        match (self.done && self.showdown, self.runout_from) {
+            (true, Some(k)) if k < 3 && samples > 0 => {}
+            _ => return self.expected_payoff(),
+        }
+        let mut sum = [0i64; MAX_PLAYERS];
+        self.each_runout(rng, samples, |won| {
+            for (s, w) in sum.iter_mut().zip(won) {
+                *s += w;
+            }
+        });
         let mut out = [0f64; MAX_PLAYERS];
         for j in 0..self.n {
             out[j] = sum[j] as f64 / samples as f64 - self.total[j] as f64;

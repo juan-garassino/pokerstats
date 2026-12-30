@@ -25,12 +25,24 @@ class NetAgent:
         self.env = None
         self.last_probs = None
 
-    def new_hand(self, stacks: list, deck: list, button: int, sb: int, bb: int):
+    def new_hand(self, stacks: list, deck: list, button: int, sb: int, bb: int, ante: int = 0, payouts=None):
+        """`payouts` lists the prizes from first place down for the players left; None is a cash game.
+        The agent remembers how each seat has played for as long as it stays at the same table."""
         n = len(stacks)
-        if self.env is None or self.env.players != n:
-            self.env = pokerengine.BatchEnv(1, n, sb=sb, bb=bb)
+        blinds = (n, sb, bb)
+        if self.env is None or self.blinds != blinds:
+            self.env, self.blinds = pokerengine.BatchEnv(1, n, sb=sb, bb=bb), blinds
+        prizes = np.zeros((1, 9))
+        if payouts is not None:
+            prizes[0, :n] = payouts
         self.env.reset(stacks=np.array([stacks], dtype=np.int64), decks=np.array([deck], dtype=np.int64),
-                       buttons=np.array([button], dtype=np.int64))
+                       buttons=np.array([button], dtype=np.int64), antes=np.array([ante], dtype=np.int64),
+                       payouts=prizes)
+
+    def forget(self):
+        """New opponents sat down."""
+        if self.env is not None:
+            self.env.forget()
 
     def observe(self, kind: str, amount: int):
         self.env.step(np.array([KINDS[kind]], dtype=np.int64), np.array([amount], dtype=np.int64))

@@ -22,6 +22,7 @@ from .actions import legal_bands, to_engine
 from .agent import KINDS
 from .evaluate import card, summary
 from .net import load
+from .leaf import load_leaf
 from .search import SearchAgent
 from .selfplay import choose
 
@@ -91,7 +92,7 @@ def replay(hole: list, board: list, client_pos: int, action: str):
 
 
 def play_hand(net, token, rng, agent=None) -> tuple:
-    """Returns (token, our winnings in chips)."""
+    """Returns (token, our winnings, what Slumbot wins in our seat with the same cards), in chips."""
     r = post("new_hand", {"token": token} if token else {})
     first = True
     while True:
@@ -99,7 +100,7 @@ def play_hand(net, token, rng, agent=None) -> tuple:
             raise RuntimeError(r["error_msg"])
         token = r.get("token") or token
         if r.get("winnings") is not None:
-            return token, r["winnings"]
+            return token, r["winnings"], r.get("baseline_winnings", 0)
         if agent:
             kind, amount, to_call = think(agent, r, first)
             first = False
@@ -115,16 +116,20 @@ def play_hand(net, token, rng, agent=None) -> tuple:
         r = post("act", {"token": token, "incr": incr})
 
 
-def session(net, hands: int, seed: int, search=False) -> tuple:
+def session(net, hands: int, seed: int, search=False, leaf=None, record=None) -> tuple:
     rng = np.random.default_rng(seed)
-    agent = SearchAgent(net, 0, seed=seed) if search else None
+    agent = SearchAgent(net, 0, seed=seed, leaf=leaf) if search else None
     token, results, dropped = None, [], 0
     for _ in range(hands):
         try:
-            token, won = play_hand(net, token, rng, agent)
-            results.append(won / BB)
+            token, won, same_cards = play_hand(net, token, rng, agent)
+            results.append((won / BB, (won - same_cards) / BB))
+            if record:
+                with open(record, "a") as file:
+                    file.write(f"{seed},{won},{same_cards}\n")
             if len(results) % 100 == 0:
-                print(f"  session {seed}: {len(results)} hands, {100 * np.mean(results):+.0f} BB/100", flush=True)
+                plain, fair = 100 * np.mean(results, axis=0)
+                print(f"  session {seed}: {len(results)} hands, {fair:+.0f} BB/100 without card luck ({plain:+.0f} raw)", flush=True)
         except (RuntimeError, OSError) as error:
             dropped += 1
             token = None
@@ -140,23 +145,29 @@ def main():
     parser.add_argument("--hands", type=int, default=1000)
     parser.add_argument("--sessions", type=int, default=2, help="parallel connections (keep this small)")
     parser.add_argument("--search", action="store_true", help="solve the turn and river")
+    parser.add_argument("--leaf", default=None, help="with --search: solve the flop too, with this value network")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--record", default=None, help="add every result to this file: session, chips won, Slumbot's own result")
     opts = parser.parse_args()
 
     import torch
     torch.set_num_threads(1)
     net, _ = load(opts.model)
     net.eval()
+    leaf = load_leaf(opts.leaf).engine() if opts.leaf else None
     per = max(opts.hands // opts.sessions, 1)
     results, dropped, start = [], 0, time.time()
     with ThreadPoolExecutor(opts.sessions) as pool:
-        for part, lost in pool.map(lambda k: session(net, per, opts.seed + k, opts.search), range(opts.sessions)):
+        for part, lost in pool.map(lambda k: session(net, per, opts.seed + k, opts.search, leaf, opts.record), range(opts.sessions)):
             results += part
             dropped += lost
     if len(results) < 2:
         print("no hands completed")
         return
-    rate, error, n = summary(results)
+    plain, fair = np.array(results).T
+    rate, error, n = summary(plain)
+    better, spread, _ = summary(fair)
+    print(f"vs Slumbot, compared with Slumbot's own result on the same cards: {better:+.1f} BB/100 ± {spread:.1f}")
     print(f"vs Slumbot: {rate:+.1f} BB/100 ± {error:.1f}  ({rate * 10:+.0f} mbb/hand, {n:,} hands, "
           f"{dropped} dropped, {time.time() - start:.0f}s)")
 

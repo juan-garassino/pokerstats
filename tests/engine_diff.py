@@ -53,6 +53,7 @@ def random_setup(rng: random.Random) -> dict:
         "button": rng.randrange(n),
         "sb": sb,
         "bb": bb,
+        "ante": rng.choice([0, 0, rng.randint(1, bb)]),
     }
 
 
@@ -78,15 +79,15 @@ def play_hand(setup: dict, rng: random.Random) -> bool:
     """Play one hand on both engines. Returns True if the only difference was the
     known odd-chip convention (see `check_payoffs`). Raises Mismatch otherwise."""
     stacks, deck, button = setup["stacks"], setup["deck"], setup["button"]
-    sb, bb = setup["sb"], setup["bb"]
+    sb, bb, ante = setup["sb"], setup["bb"], setup["ante"]
     n = len(stacks)
     seat = [(button + 1 + i) % n for i in range(n)]  # PokerKit index -> our seat
 
-    game = pokerengine.Game(stacks, deck, button, sb, bb)
+    game = pokerengine.Game(stacks, deck, button, sb, bb, ante)
     ref = NoLimitTexasHoldem.create_state(
         AUTOMATIONS,
         True,
-        0,
+        ante,
         (sb, bb),
         bb,
         tuple(stacks[s] for s in seat),
