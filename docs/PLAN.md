@@ -1,4 +1,15 @@
-# Alpha poker player: status and next steps (29 December 2026)
+# Alpha poker player: status and next steps (30 December 2026)
+
+## The night of 29 to 30 December: what holds the network back
+Everything here is about the leak tests (share of the pot a perfect opponent wins; lower is better).
+- **The main run got worse after 22:41.** River leak 17.3% then, 21.4% at 00:14 (+4.1 ± 0.6); turn leak 36.2%, then 43.7% (+7.5 ± 1.5). Its version of 22:41 (`main_avg_best.pt`) was kept and the run stopped at 183 minutes.
+- **The reward is mostly luck.** The same spot replayed 256 times for every action: the decision explains 2.3% of the variation in the result on the river, 0.8% on the turn and 0.02% on the flop.
+- **Card odds as inputs** (`engine/src/odds.rs`): hands beaten now, chance to end up best, the hand's name, outs. They help the training-only value estimate (river results explained on unseen hands: 37% to 48-50%) but barely help copying the solver (0.658 against 0.662).
+- **Lessons were too few and too thin.** Making them is now about 12 times faster on the river and keeps every decision of a solve. Taught the test's own river spots (a diagnosis, not a score): 16 hands per decision still leaks 13.8%, 128 hands 6.5-6.7%, 128 hands plus answers to actions that should never come (`SLIP`) 5.3%.
+- On spots never studied, 25 minutes of self-play with the new lessons: 17.3% to 15.3% (-2.0 ± 0.7), matches level with the start. Counting the reward for 10% where lessons teach made no difference to the leak.
+- Did not help: swapping suits, a bigger network (it memorised more), weight decay, adding what each action gives up to the loss, and copying the solver without self-play around it.
+- **Slumbot with flop search** (network from before the lessons): +7.6 ± 20.6 BB/100 compared with Slumbot's own result on the same cards, +5.6 ± 26.6 raw, 4,000 hands. A draw.
+- Running from 03:18: `checkpoints/long.pt` (320 minutes, all formats, lessons on flop, turn and river made all night with its newest version). Scores: `long_referee.log`. The network to keep: `long_avg.pt`.
 
 ## Where we are
 - Search on the turn and river works: +22.0 ± 7.7 BB/100 against the same network without it.
@@ -15,7 +26,6 @@
 - Next if needed: a value estimate per action (arXiv 2605.19235 found that the usual estimate adds noise when play is mixed; that network beat Slumbot without search after 63 hours on four RTX 5090 cards).
 - The anchored run (`checkpoints/anchored.pt`, 19:27 to 21:37) stopped the circling: its lead over `all_sizes_9.pt` stayed between +6.6 and +10.0 (last +9.9 ± 1.0), and it was +1.6 ± 0.9 ahead of its own start. Steady, but climbing slowly, and its river leak did not shrink (37%).
 - **Second solved-hands trial, passed:** 300 updates with the anchor and about 31,000 solved decisions, against the same training without them: river leak 24.0% instead of 37.0% (-13.0 ± 1.7), matches level (-2.5 ± 2.3 heads-up, +0.3 ± 1.5 at 6 players, +0.9 ± 0.7 for prizes), and it copies the solver nearly as well on new spots (0.68) as on ones it trained on (0.62).
-- Running now, 6 hours from 21:37: `checkpoints/main.pt` from that network, anchor plus solved hands (`--thoughts checkpoints/lessons`), while new hands are solved with its newest version every hour. Scores and river leak: `main_referee.log`. The network to keep: `main_avg.pt`.
 - **River leak test** (`pokerStats/learn/leaks.py`, 200 fixed spots in `models/river_spots.json`): the share of the pot a perfect opponent wins from a network's river play, without card luck. Difference from `all_sizes_9.pt` (39.6%):
   - exploration 0.035: +22.3 ± 4.3; 0.005: +1.0 ± 1.5; 0.015 with pot division: +6.5 ± 1.6
   - `steady_best` -3.2 ± 2.0; the end of that run +6.9 ± 2.9; average of three versions (`anchored_start`) -2.6 ± 1.8
@@ -27,40 +37,19 @@
 - Search at 6 players, river only, once two are left: +10.1 ± 4.2 BB/100 against no search over 24,000 hands.
 - Flop search against turn and river search: +23.7 ± 9.1 BB/100 over 10,000 hands, about 7 s per decision.
 - Turn and river search at 6 players, once two are left: +13.1 ± 4.7 BB/100 against no search over 18,000 hands.
-- Being measured: 4,000 hands against Slumbot with flop search (`checkpoints/slumbot_flop.log`).
 - The long run's lead over `all_sizes_9.pt` levelled off, then slid (+7.8, +6.5, +5.6, +3.9). The average of three of its versions scored about +8, so `scripts/average.py` now keeps a running average (`checkpoints/steady_avg.pt`).
 
-## 1. Read the new run
-- Continue it after a stop: `make train-more RUN=checkpoints/main.pt`. Progress: `checkpoints/main.log`.
-- Compare old and new in every format: `python scripts/exam_formats.py checkpoints/main_avg.pt models/all_sizes_9.pt`.
-- **Pass:** it clearly beats the old network and is harder to exploit. If not, keep the old one and change the exploration, not the hours.
-
-## 2. Finish search, heads-up
-- Add the flop, using the network's value estimates instead of playing every turn and river out.
-- Keep each decision under 5 seconds. Turn solves averaged 5.4 s with two matches running at once.
-- **Pass:** beats turn and river search alone. Then stop and review with you.
-
-## 3. Learn from its own thinking
-- Self-play with search on; the network copies what the search chose, and the loop repeats.
-- **Pass:** each round improves the network alone and with search. If it goes in circles, switch to Pluribus's regret method.
-
-## 4. Remove the limits
-All built except search with three or more players still in. Only Texas Hold'em: other games are out of scope. What is left is training and passing the tests.
-- **Even strength at every size:** test 2 to 9 players separately, find the weakest sizes and give them more tables. **Pass:** at every size it beats the old network, and a network trained only to exploit it wins less than before.
-- **Antes and stack depth:** antes in the engine (checked against PokerKit), and stacks from 5 to 300 big blinds. **Pass:** beats a network that never saw antes or those depths, in those games.
-- **Tournaments:** rising blinds, unequal stacks, and prize money instead of chips as the goal. **Pass:** wins more prize money than the cash-game network in simulated tournaments.
-- **Remembering opponents:** a summary of how each player has played so far at this table, given to the network. It still learns only from copies of itself, some made looser, tighter or more aggressive. **Pass:** wins more from players with leaks than without memory, and loses nothing against strong ones.
-- **Thinking ahead with 3 to 9 players:** the same search, with opponents that can switch style, as in Pluribus. Start with hands that are down to two players after the flop, where today's solver nearly fits. **Pass:** beats the same network without search at 3, 6 and 9 players. 7 to 9 is an experiment.
-
-## 5. Long run on a rented machine
-- Only after 2 and 3 pass. I bring the machine, days and price, and ask first.
-
-## 6. The exam (tests only, never training)
-- Slumbot over 25,000 hands, leak tests at every size, then you play it in the terminal.
+## Next steps
+1. **Close the gap between studied and new spots** (about 5% against 15% on the river): more different situations, above all on the turn and flop, which are slow to solve.
+2. **Search as the teacher on every street:** before the flop and with three or more players still in, the network learns only from the reward.
+3. **A better ruler:** matches against four older networks at 2, 3, 6 and 9 players, a copy trained only to beat ours, and playing without the rarest choices. Tests only, never training.
+4. **One long run on the new computer** with everything that passed. The judge gets another try there. Renting a machine only after asking, with the price.
+5. **Faster search:** 5 seconds on average, never above 15 (flop search now takes about 7, at worst 53; the turn at 6 players 13, at worst 84).
+6. **The exam:** 25,000 hands against Slumbot with most of the card luck removed, then you play it. Last limit, as an experiment: search with three or more players still in.
 
 ## Moving to the new computer
 - Clone the repo, run `make engine`, then `uv run pytest tests/test_engine.py tests/test_learn.py tests/test_search.py`.
-- Finished networks are in `models/`. `make train-more` starts from `models/all_sizes_9.pt`; add `START=none` to start from zero. To continue the run of 29 December instead, put `self1.pt` in `checkpoints/` first.
+- Finished networks are in `models/`. `make lessons MODEL=...` makes solved hands (leave it running beside the training); `make train-more` trains with them and starts from `models/all_sizes_9.pt`; add `START=none` to start from zero.
 - Rust and uv must be installed first.
 
 ## Docs to update

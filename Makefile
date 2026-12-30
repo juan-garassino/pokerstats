@@ -65,10 +65,17 @@ START ?= models/all_sizes_9.pt
 TOTAL ?= 600
 train-more:
 	uv run --no-sync python -u -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --tables 4096 --all-formats --pot-scale 0.5 \
-		--anchor 0.2 --clip 0.05 --entropy 0.004 --entropy-final 0.002 --lr 1e-4 \
+		--anchor 0.2 --anchor-decay 0.99 --clip 0.05 --entropy 0.004 --entropy-final 0.002 --lr 2e-4 \
+		$(if $(wildcard $(LESSONS)/*.npz),--thoughts $(LESSONS) --thought-coef 1.0 --reward-share 0.1) \
 		--minutes $(TOTAL) --keep-every 120 --out $(RUN) \
 		$(if $(wildcard $(RUN)),--resume $(RUN),$(if $(wildcard $(START)),--resume $(START) --weights-only))
 
+# Solved hands for train-more; run it beside the training and start it again with the newest network
+LESSONS ?= checkpoints/solved
+LEAF ?= models/leaf.pt
+lessons:
+	uv run --no-sync python -m pokerStats.learn.think --model $(or $(MODEL),models/all_sizes_9.pt) --out $(LESSONS) \
+		$(if $(wildcard $(LEAF)),--leaf $(LEAF)) --minutes $(MINUTES) --workers $(or $(WORKERS),6) --seed $$(date +%s | tail -c 6)
 
 MINUTES ?= 30
 train-mini:
@@ -89,7 +96,7 @@ learn-test:
 search-match:
 	uv run python -m pokerStats.learn.search --model $(or $(MODEL),models/all_sizes_9.pt) --decks $(or $(DECKS),1000)
 
-.PHONY: train-more search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
+.PHONY: train-more lessons search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
 
 # ----------------------------------
 #          RL TRAINING

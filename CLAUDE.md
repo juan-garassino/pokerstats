@@ -62,6 +62,8 @@ The source of truth for game rules. Exact No-Limit Hold'em for 2-9 players, inte
   (`engine/src/flop.rs`). From Python: `Solver(game, ranges, path)`, `.run(n)`, `.strategy(path)`,
   `.exploitability()`. Checked in `engine/tests/solver.rs`, including a spot with an exact answer;
   `cargo run --release --bin solve_bench` prints turn solve times and accuracy.
+- `engine/src/odds.rs` — hand strength, chance to end up best and outs, given to the network by `net.to_tensors`
+  (`pokerengine.card_odds`). The share against the real opposing hands goes only to the value estimate, never to the policy.
 - `engine/tests/rules.rs` — one test per rule. `tests/engine_diff.py` replays random hands
   against PokerKit. Run both after any change to `game.rs`.
 - After editing `engine/src`, run `make engine` to rebuild it into the environment.
@@ -103,8 +105,11 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `critic.py` — the judge (`train --judge`): a value for every action and seat, for less noisy lessons.
 - `anchor.py` — stops self-play from circling: updates are pulled towards a slow average of the network (`--anchor 0.2`),
   saved beside the run as `*_avg.pt`, which is the network to keep.
-- `think.py` — learning from its own thinking: self-play with solved turns and rivers, saved as lessons (all hands of
-  the range at once); `train --thoughts FOLDER` adds them to training.
+- `think.py` — learning from its own thinking: hands of self-play that get down to two players are solved from the
+  flop, turn or river, and every decision of the solve becomes a lesson for 128 hands (`make lessons MODEL=...`; the flop needs
+  a `--leaf` network). `train --thoughts FOLDER` copies them beside self-play and picks up new files as they arrive;
+  `--reward-share` lowers the weight of chips won and lost on the streets they teach. Lesson files hold card odds and
+  must be made again when the network inputs change.
 - `leaf.py` — the small network that values hands at the end of the flop, learned from solved turns (`collect`, `train`).
 - `tournament.py` — whole single-table tournaments between two networks. `scripts/exam_formats.py NEW OLD` compares
   two networks at every table size and format.
