@@ -20,8 +20,8 @@ import torch
 
 import pokerengine
 from .actions import legal_bands, to_engine
-from .net import VALUE_SCALE, load, to_tensors
-from .selfplay import board_values, choose
+from .imagine import play_out
+from .net import load, to_tensors
 
 SPOTS, OTHERS = 320, 5
 KINDS = ("nobody has bet yet", "facing one raise", "facing a re-raise or more")
@@ -71,41 +71,9 @@ def try_all(net, found: dict, players: int, stack: int, rng, to_the_end: bool = 
     """(spots, 14) result in big blinds of the player who decides, for every option; nan where it is not legal.
     `to_the_end` plays every hand out instead of valuing flops: much more luck, but no estimate involved."""
     spot, option = np.nonzero(found["mask"])
-    T, hero = len(spot), found["seat"][spot]
-    env = pokerengine.BatchEnv(T, players, stack, 50, 100, seed=int(rng.integers(2 ** 31)), ev_samples=32)
-    env.reset(decks=found["decks"][spot], buttons=found["buttons"][spot])
-    env.encode()
-    score, step, at, rows = np.full(T, np.nan), 0, found["at"][spot], np.arange(T)
-    while True:
-        obs = env.encode()
-        done = np.isnan(score) & obs["finished"]
-        score[done] = obs["final_payoff"][rows, hero][done]
-        seats, first, open_ = obs["seats"], obs["seat"], np.isnan(score) & obs["active"]
-        live = (seats[:, :, 0] > 0) & (seats[:, :, 5] == 0)
-        place = (hero - first) % players                          # where the player who decides sits, seen from the one to act
-        paid = np.expm1(5 * seats[:, :, 4])
-        flop = np.nonzero(open_ & ((obs["board"] >= 0).sum(axis=1) == 3) & (live.sum(axis=1) == 2) & live[rows, place])[0]
-        if len(flop) and not to_the_end:
-            worth = board_values(net, obs, flop, np.zeros(len(flop), dtype=np.int64), OTHERS, rng, "cpu").mean(axis=1) * VALUE_SCALE
-            lost = (paid[flop] * ~live[flop] * (seats[flop, :, 0] > 0)).sum(axis=1)     # left behind by those who folded
-            score[flop] = np.where(place[flop] == 0, worth, lost - worth)
-            open_[flop] = False
-        if not np.isnan(score).any():
-            break
-        mask, lo, hi = legal_bands(obs)
-        action, now = np.ones(T, dtype=np.int64), open_ & (step == at)
-        action[now] = option[now]
-        play = np.nonzero(open_ & (step > at))[0]
-        if len(play):
-            action[play] = choose(net, obs, mask, play, "cpu", with_value=False)[0]
-        kind, amount = to_engine(action, obs, lo, hi, rng)
-        gone = open_ & (step >= at) & (first == hero) & (kind == 0)
-        score[gone] = -paid[gone, 0]
-        again = obs["active"] & (step < at)
-        if again.any():
-            kind[again], amount[again] = found["kinds"][step][spot[again]], found["amounts"][step][spot[again]]
-        env.step(kind, amount, auto_reset=False)
-        step += 1
+    score = play_out(net, found["decks"][spot], found["buttons"][spot], np.full((len(spot), players), stack, dtype=np.int64),
+                     found["seat"][spot], found["at"][spot], found["kinds"][:, spot], found["amounts"][:, spot], option, rng,
+                     others=OTHERS, to_the_end=to_the_end)
     out = np.full(found["mask"].shape, np.nan)
     out[spot, option] = score
     return out

@@ -26,11 +26,11 @@ import torch
 
 import pokerengine
 from pokerStats.bots import CALL, FOLD, RAISE
-from .actions import ALL_IN, CALL as A_CALL, FOLD as A_FOLD, MIN_RAISE, legal_bands
+from .actions import ALL_IN, CALL as A_CALL, FOLD as A_FOLD, MIN_RAISE, legal_bands, to_engine
 from .agent import KINDS, NetAgent
+from .imagine import COMBOS, consider
 from .net import OBS_KEYS, load, to_tensors
 
-COMBOS = np.array([(lo, hi) for hi in range(52) for lo in range(hi)], dtype=np.int64)   # solver order
 NAMES = [FOLD, CALL, RAISE]
 ROUNDS = {1: 60, 2: 80, 3: 200}   # solver rounds by street
 
@@ -78,12 +78,14 @@ class SearchAgent(NetAgent):
     """
 
     def __init__(self, net, seat: int, device="cpu", seed=None, first_street=None, iterations=None, doubt=0.03,
-                 leaf=None):
+                 leaf=None, worlds=0, firmness=0.05):
         super().__init__(net, seat, device, seed)
         if first_street == 1 and leaf is None:
             raise ValueError("searching the flop needs a leaf network")
         self.first_street = first_street or (1 if leaf else 2)
         self.iterations, self.doubt, self.leaf = iterations, doubt, leaf
+        self.worlds, self.firmness = worlds, firmness     # imagined deals per decision the solver does not cover
+        self.thoughts, self.thinking = 0, 0.0
         self.solved = {}
         self.searches, self.seconds, self.slowest, self.fallbacks = 0, 0.0, 0.0, 0
 
@@ -91,6 +93,7 @@ class SearchAgent(NetAgent):
         """`same_hand` replays the hand in progress with more of the board known; streets already
         solved are not solved again."""
         super().new_hand(stacks, deck, button, sb, bb, ante, payouts)
+        self.start = (list(stacks), button, (sb, bb), ante, payouts)
         self.hole = deck[2 * self.seat:2 * self.seat + 2]
         self.game = pokerengine.Game(stacks, deck, button, sb, bb, ante)
         self.ranges = np.ones((len(stacks), len(COMBOS)), dtype=np.float32)
@@ -163,9 +166,25 @@ class SearchAgent(NetAgent):
             self.searches, self.seconds, self.slowest = self.searches + 1, self.seconds + took, max(self.slowest, took)
         return found[1], found[2]
 
+    def imagine(self) -> tuple:
+        """Try every option against hands the others could hold (`imagine.py`)."""
+        begun = time.perf_counter()
+        obs = self.env.encode()
+        assert obs["active"][0] and obs["seat"][0] == self.seat, "agent asked to act out of turn"
+        mask, lo, hi = legal_bands(obs)
+        with torch.no_grad():
+            logp, _ = self.net(to_tensors(obs, self.device, np.array([0])), torch.from_numpy(mask).to(self.device), with_value=False)
+        stacks, button, blinds, ante, _ = self.start
+        pot = float(obs["pot"][0] + obs["to_call"][0]) / blinds[1]
+        mix, _ = consider(self.net, logp[0].exp().cpu().numpy(), mask[0], self.ranges, self.seat, self.hole, self.game.board, stacks,
+                          button, self.actions, pot, self.rng, self.worlds, self.firmness, blinds, ante)
+        kind, amount = to_engine(np.array([self.rng.choice(len(mix), p=mix)]), obs, lo, hi, self.rng)
+        self.thoughts, self.thinking = self.thoughts + 1, self.thinking + time.perf_counter() - begun
+        return NAMES[int(kind[0])], int(amount[0])
+
     def act(self, view=None) -> tuple:
         if not self.thinks:
-            return super().act(view)
+            return self.imagine() if self.worlds and self.start[4] is None else super().act(view)
         assert self.game.to_act == self.seat, "agent asked to act out of turn"
         actions, probs = self.solve()
         p = probs[:, combo(self.hole)].astype(np.float64)
