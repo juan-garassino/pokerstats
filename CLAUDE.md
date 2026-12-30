@@ -102,6 +102,8 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `leaks.py` — river leak test: what a perfect opponent wins from a network's river play on the fixed spots in
   `models/river_spots.json`, with no card luck. Judge networks by this and by matches; matches alone misled us.
   `python -m pokerStats.learn.leaks --models A.pt B.pt` (add `--street turn --count 40` for the turn and river; slow).
+- `skills.py` — skills exam (`make skills MODEL=...`): how often a network bluffs, traps, catches bluffs and folds on the river,
+  how often balanced play does, and what the difference costs. Every new network takes it, with `leaks.py` and matches.
 - `critic.py` — the judge (`train --judge`): a value for every action and seat, for less noisy lessons.
 - `reading.py` — training only: the network also guesses the opponent's strength from their betting (`train --reading 0.1`).
 - `train --other-cards 4 --preflop-carry 0.3` — the reward without card luck: each flop, turn and river is compared with

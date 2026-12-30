@@ -24,8 +24,11 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 - **The reward without card luck** (`--other-cards`, `--preflop-carry`): noise of decisions before the flop 0.235 to 0.102 in real training batches,
   worth about five times more hands. Taking out card luck shifts no average; valuing at the flop is off by about 0.25 BB per starting hand.
 - **Reading the opponent:** exact tracking explains 17.7% of the opponent's strength, the network's inner state about 10%. `--reading` trains this; not yet tried in a long run.
+- **Skills exam** (`skills.py`, 60 rivers; network / balanced play, cost in % of the pot): `taught_9` bluffs weak hands 35 / 29 (2.8), bets very strong hands
+  77 / 80 (1.9), catches bluffs 43 / 42 (1.5), folds weak hands to a bet 79 / 86 (1.2), raises very strong hands 92 / 99 (2.3). `all_sizes_9` paid 6.6, 1.0, 3.0, 6.5 and 5.8.
+  Choosing *which* weak hands to bluff with: 0.52 (0.16 before; 1 is balanced play). This is the biggest gap left on the river.
 - **River bluffs** in self-play are close to balanced at every size (16-29% of bets, textbook 18-40%); the old best was erratic (13-51%).
-  It folds to river bets more than the textbook (56% against 44% at 0.78 pot), so it may call too little.
+  It folds to river bets more than the simple textbook share, but the skills exam shows it catches bluffs about as often as balanced play.
 - Running from 10:33: `checkpoints/third.pt`, from `taught_9.pt`, the second run's settings plus the new reward. Compare with the second run after 100 minutes.
   Also running: Slumbot with flop search, 7,200 hands planned (`slumbot_long.csv`).
 

@@ -77,6 +77,10 @@ lessons:
 	uv run --no-sync python -m pokerStats.learn.think --model $(or $(MODEL),models/taught_9.pt) --out $(LESSONS) \
 		$(if $(wildcard $(LEAF)),--leaf $(LEAF)) --minutes $(MINUTES) --workers $(or $(WORKERS),6) --seed $$(date +%s | tail -c 6)
 
+# Bluffing, trapping, bluff-catching and folding on the river, against balanced play
+skills:
+	uv run --no-sync python -m pokerStats.learn.skills --models $(or $(MODEL),models/taught_9.pt)
+
 MINUTES ?= 30
 train-mini:
 	uv run python -m pokerStats.learn.train --players $(or $(PLAYERS),2) --minutes $(MINUTES) --out checkpoints/mini_$(or $(PLAYERS),2)p.pt
@@ -96,7 +100,7 @@ learn-test:
 search-match:
 	uv run python -m pokerStats.learn.search --model $(or $(MODEL),models/taught_9.pt) --decks $(or $(DECKS),1000)
 
-.PHONY: train-more lessons search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
+.PHONY: train-more lessons skills search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
 
 # ----------------------------------
 #          RL TRAINING
