@@ -19,6 +19,7 @@ from .critic import Critic, by_seat, from_actor, targets
 from .actions import N_ACTIONS, legal_bands, to_engine
 from .envs import MAX_PLAYERS, MixedEnv, split_tables
 from .net import GLOBAL_DIM, OBS_KEYS, SEAT_DIM, VALUE_SCALE, PokerNet, pick_device, to_tensors
+from .reading import Reader, strengths
 
 INPUTS = SEAT_DIM + GLOBAL_DIM   # saved with a run: its optimiser only fits a network with the same inputs
 
@@ -57,6 +58,7 @@ class Config:
     reward_share: float = 1.0    # weight of won and lost chips where solved hands teach: two players left, from `taught_street` on
     taught_street: int = 2
     other_cards: int = 0         # compare each flop, turn and river with this many others and take the luck out of the reward
+    reading: float = 0.0         # weight of guessing the opponent's strength, to learn to read their betting (`reading.py`)
     preflop_carry: float = 1.0   # how much of what happens after the flop, beyond its value there, reaches decisions before it
     pot_scale: float = 0.0       # divide each decision's advantage by pot ** this, so small pots count too
     pool_fraction: float = 0.0   # optional share of tables against a past version (0 = only its current self)
@@ -127,7 +129,9 @@ class Trainer:
         torch.manual_seed(cfg.seed)
         self.rng = np.random.default_rng(cfg.seed)
         self.net = PokerNet(cfg.width, cfg.blocks).to(self.device)
-        self.opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
+        self.reader = Reader(cfg.width).to(self.device) if cfg.reading else None
+        learned = [*self.net.parameters(), *(self.reader.parameters() if self.reader else ())]
+        self.opt = torch.optim.Adam(learned, lr=cfg.lr, eps=1e-5)
         self.table_counts = split_tables(cfg.tables, cfg.players, cfg.mix)
         self.env = MixedEnv(
             self.table_counts, seed=cfg.seed, sb=cfg.bb // 2, bb=cfg.bb,
@@ -155,10 +159,12 @@ class Trainer:
         return {"inputs": INPUTS, "opt": self.opt.state_dict(), "pool": [p.state_dict() for p in self.pool],
                 "updates": self.updates, "hands": self.hands, "decisions": self.decisions,
                 "judge": (self.judge.state_dict(), self.judge_opt.state_dict(), self.judged) if self.judge else None,
-                "slow": self.slow.state_dict() if self.slow else None, "minutes": self.minutes, "rng": self.rng.bit_generator.state, "torch_rng": torch.get_rng_state()}
+                "slow": self.slow.state_dict() if self.slow else None, "reader": self.reader.state_dict() if self.reader else None, "minutes": self.minutes, "rng": self.rng.bit_generator.state, "torch_rng": torch.get_rng_state()}
 
     def restore(self, state: dict):
         self.opt.load_state_dict(state["opt"])
+        if self.reader:
+            self.reader.load_state_dict(state["reader"])
         self.pool = []
         for weights in state["pool"]:
             self.pool.append(self._frozen())
@@ -397,16 +403,18 @@ class Trainer:
         if lesson and self.judged <= cfg.judge_first:        # play waits until the judge knows something
             self.updates += 1
             return {"policy": 0.0, "value": judge_error, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0,
-                    "pull": 0.0, "explained": 0.0, "noise": noise}
+                    "pull": 0.0, "reading": 0.0, "explained": 0.0, "noise": noise}
         # The rollout stays in main memory; only one minibatch at a time goes to the GPU.
         data = to_tensors(batch, "cpu")
         data["mask"] = torch.from_numpy(batch["mask"])
         for key in ("action", "logp", "ret"):
             data[key] = torch.from_numpy(batch[key])
+        if self.reader:
+            data["strength"] = torch.from_numpy(strengths(batch))
         adv_all = torch.from_numpy(batch["adv"])
         data["adv"] = (adv_all - adv_all.mean()) / (adv_all.std() + 1e-8)
 
-        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "pull": 0.0, "n": 0}
+        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "pull": 0.0, "reading": 0.0, "n": 0}
         if self.thoughts and (self.thoughts.data is None or self.updates % 20 == 0):
             self.thoughts.refresh()          # new solved hands may have arrived
         lessons = self.thoughts is not None and self.thoughts.data is not None
@@ -422,7 +430,8 @@ class Trainer:
                 if len(idx) < cfg.minibatch and torch.device(dev).type == "mps":
                     idx = idx[:round_size(len(idx), up=False)]
                 mb = {k: v[idx].to(dev) for k, v in data.items()}
-                logp_all, value = self.net(mb, mb["mask"], with_value=not self.judge)
+                inner = self.net.features(mb)
+                logp_all, value = self.net(mb, mb["mask"], with_value=not self.judge, inner=inner)
                 logp = logp_all.gather(1, mb["action"].unsqueeze(1)).squeeze(1)
                 ratio = (logp - mb["logp"]).exp()
                 a = mb["adv"]
@@ -434,6 +443,10 @@ class Trainer:
                 entropy = -(probs * logp_all.clamp(min=-30)).sum(dim=1).mean()
                 value_loss = torch.nn.functional.smooth_l1_loss(value, mb["ret"]) if value is not None else torch.zeros((), device=dev)
                 loss = -surrogate.mean() + cfg.value_coef * value_loss - self.entropy * entropy
+                if self.reader:
+                    misread = self.reader.error(inner, mb["strength"])
+                    loss = loss + cfg.reading * misread
+                    stats["reading"] += misread.item()
                 if self.slow:
                     with torch.no_grad():
                         slow_logp, _ = self.slow(mb, mb["mask"], with_value=False)
@@ -494,6 +507,7 @@ class Trainer:
                       + (f"noise {stats['noise'][1]:.3f} (was {stats['noise'][0]:.3f}) | " if stats.get("noise") else "")
                       + (f"from anchor {stats['pull']:.4f} | " if self.slow else "")
                       + (f"from solver {stats['copying']:.3f} | " if self.thoughts else "")
+                      + (f"misread {stats['reading']:.3f} | " if self.reader else "")
                       + f"{elapsed / 60:5.1f} min", flush=True)
                 if on_log:
                     on_log(self)

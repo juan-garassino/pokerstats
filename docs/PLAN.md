@@ -18,8 +18,16 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 - **Remembering how opponents play is worth** +16 ± 8 (raise too much), +12 ± 5 (fold too much) with 2 players, +10 ± 5 (raise too much) with 6.
   The habit test used to let the opponent remember as well, which hid this; earlier habit numbers are not comparable.
 - **Apple GPUs keep compiled code for every batch size**, which filled 16 GB in two hours; batches now come in few sizes.
-- Running from 08:52: `checkpoints/second.pt`, the same recipe from `taught_9.pt` with the learning rate back up (320 minutes, scores in
-  `second_referee.log`), and 4,000 or more hands against Slumbot with flop search.
+- **The second run went flat** (same recipe from `taught_9.pt`, 100 minutes): +3.1 ± 2.3 / +3.9 ± 1.6 / +0.8 ± 1.3 BB/100 against its start at 2 / 6 / 9 players.
+- **Where the money is:** pots with three or more players after the flop are 1% of its play. Before the flop is 40% (6 players) to 55%
+  (9 players) of decisions times pot, and only the reward teaches there. So before the flop comes before three-player solving.
+- **The reward without card luck** (`--other-cards`, `--preflop-carry`): noise of decisions before the flop 0.235 to 0.102 in real training batches,
+  worth about five times more hands. Taking out card luck shifts no average; valuing at the flop is off by about 0.25 BB per starting hand.
+- **Reading the opponent:** exact tracking explains 17.7% of the opponent's strength, the network's inner state about 10%. `--reading` trains this; not yet tried in a long run.
+- **River bluffs** in self-play are close to balanced at every size (16-29% of bets, textbook 18-40%); the old best was erratic (13-51%).
+  It folds to river bets more than the textbook (56% against 44% at 0.78 pot), so it may call too little.
+- Running from 10:33: `checkpoints/third.pt`, from `taught_9.pt`, the second run's settings plus the new reward. Compare with the second run after 100 minutes.
+  Also running: Slumbot with flop search, 7,200 hands planned (`slumbot_long.csv`).
 
 ## Where we are
 - Search on the turn and river works: +22.0 ± 7.7 BB/100 against the same network without it.

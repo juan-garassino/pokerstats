@@ -255,3 +255,16 @@ def test_training_with_card_luck_taken_out():
                              other_cards=3, preflop_carry=0.3, prize_share=0.3))
     trainer.train(updates=3)
     assert trainer.updates == 3 and all(torch.isfinite(p).all() for p in trainer.net.parameters())
+
+
+def test_learning_to_read_the_opponent():
+    trainer = small_trainer(players=[2, 6], reading=1.0, lr=1e-3)
+    batch = trainer.rollout()
+    from pokerStats.learn.reading import strengths
+    known = strengths(batch)
+    assert (known >= 0).any() and (known == -1).any() and known.max() <= 9
+    errors = [trainer.update(dict(batch))["reading"] for _ in range(12)]
+    assert errors[-1] < errors[0]
+    again = small_trainer(players=[2, 6], reading=1.0)
+    again.restore(trainer.state())
+    assert all(torch.equal(a, b) for a, b in zip(again.reader.parameters(), trainer.reader.parameters()))

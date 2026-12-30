@@ -119,9 +119,10 @@ class PokerNet(nn.Module):
         odds = torch.cat([odds, steps(odds[:, 1]), steps(odds[:, 2])], dim=-1)
         return self.trunk[1:](self.trunk[0](x) + self.odds_in(odds))
 
-    def forward(self, obs: dict, mask: torch.Tensor, with_value: bool = True) -> tuple:
-        """Returns (log-probabilities over the 14 actions with illegal ones at -inf, value or None)."""
-        x = self.features(obs)
+    def forward(self, obs: dict, mask: torch.Tensor, with_value: bool = True, inner=None) -> tuple:
+        """Returns (log-probabilities over the 14 actions with illegal ones at -inf, value or None).
+        `inner` is `features(obs)` if already worked out."""
+        x = self.features(obs) if inner is None else inner
         logits = self.policy(x).masked_fill(~mask, -1e9)
         logp = torch.log_softmax(logits, dim=-1)
         if not with_value:

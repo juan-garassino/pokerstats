@@ -103,6 +103,9 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   `models/river_spots.json`, with no card luck. Judge networks by this and by matches; matches alone misled us.
   `python -m pokerStats.learn.leaks --models A.pt B.pt` (add `--street turn --count 40` for the turn and river; slow).
 - `critic.py` — the judge (`train --judge`): a value for every action and seat, for less noisy lessons.
+- `reading.py` — training only: the network also guesses the opponent's strength from their betting (`train --reading 0.1`).
+- `train --other-cards 4 --preflop-carry 0.3` — the reward without card luck: each flop, turn and river is compared with
+  others that could have come, and play before the flop is judged mostly by the value of the flop it reaches.
 - `anchor.py` — stops self-play from circling: updates are pulled towards a slow average of the network (`--anchor 0.2`),
   saved beside the run as `*_avg.pt`, which is the network to keep.
 - `think.py` — learning from its own thinking: hands of self-play that get down to two players are solved from the
