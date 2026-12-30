@@ -39,8 +39,12 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
   Choosing *which* weak hands to bluff with: 0.52 (0.16 before; 1 is balanced play). This is the biggest gap left on the river.
 - **River bluffs** in self-play are close to balanced at every size (16-29% of bets, textbook 18-40%); the old best was erratic (13-51%).
   It folds to river bets more than the simple textbook share, but the skills exam shows it catches bluffs about as often as balanced play.
-- Running from 10:33: `checkpoints/third.pt`, from `taught_9.pt`, the second run's settings plus the new reward. Compare with the second run after 100 minutes.
-  Also running: Slumbot with flop search, 7,200 hands planned (`slumbot_long.csv`).
+- **The quieter reward won.** `third.pt` against `second.pt`: same start, same 100 minutes, only the reward changed. Gain over that start (`taught_9`): +8.3 ± 2.3 / +4.2 ± 1.6 /
+  +2.8 ± 1.3 BB/100 in cash at 2 / 6 / 9 players and +2.7 ± 1.1 / +1.9 ± 0.7 for prize money at 2 / 6; the second run gained +3.1, +3.9, +0.8, +1.3 and +0.3.
+- Re-raising after the flop is close to balanced on the river (very strong hands 90%, balanced 100%, cost 3.3% of the pot; `all_sizes_9` 61%, 23%).
+- Lessons offer few sizes (raises of 0.75 pot, all-in from the third raise on). To try: other bet and raise sizes in every lesson, so it learns to use and answer any size.
+- Running from 12:18: `checkpoints/fourth.pt`, from the third run after 100 minutes: quieter reward on every street (`--later-carry 0.3`), `--options 0.005` and more
+  exploration (entropy 0.01 to 0.005), 320 minutes. Watch the preflop exam. Also Slumbot with flop search (`slumbot_long.csv`, network `taught_9`).
 
 ## Where we are
 - Search on the turn and river works: +22.0 ± 7.7 BB/100 against the same network without it.

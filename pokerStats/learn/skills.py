@@ -38,6 +38,8 @@ SKILLS = {
     "raises a bet as a bluff": (1, 0, .3, "raise"),
     "raises a bet with a very strong hand": (1, .92, 1.01, "raise"),
     "stands up to a raise with a medium hand": (2, .25, .6, "stay"),
+    "re-raises a raise with a very strong hand": (2, .92, 1.01, "raise"),
+    "re-raises a raise as a bluff": (2, 0, .3, "raise"),
 }
 DRAWS = {               # only before the river
     "bets a draw": (0, 0, .5, "raise"),
