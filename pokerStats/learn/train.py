@@ -47,6 +47,9 @@ def main():
                         help="take card luck out of the reward by comparing each flop, turn and river with N others")
     parser.add_argument("--preflop-carry", type=float, default=1.0, metavar="SHARE",
                         help="judge play before the flop mostly by the value of the flop it reaches (1 = by the final result)")
+    parser.add_argument("--later-carry", type=float, default=1.0, metavar="SHARE", help="the same for the flop and the turn")
+    parser.add_argument("--options", type=float, default=0.0, metavar="SHARE",
+                        help="before the flop, try every option at least this often; fades out by 60%% of the run")
     parser.add_argument("--reading", type=float, default=0.0, metavar="WEIGHT",
                         help="also learn to guess the opponent's strength from their betting")
     parser.add_argument("--reward-share", type=float, default=1.0,
@@ -74,7 +77,7 @@ def main():
         parser.error("--mix needs one number per table size")
     mix = dict(zip(players, opts.mix)) if opts.mix else None
     cfg = Config(players=players[0] if len(players) == 1 else players, mix=mix, tables=opts.tables, steps=opts.steps, width=opts.width,
-                 blocks=opts.blocks, lr=opts.lr, lr_final=opts.lr_final, entropy=opts.entropy, pot_scale=opts.pot_scale, judge=opts.judge, anchor=opts.anchor, anchor_decay=opts.anchor_decay, clip=opts.clip, thought_coef=opts.thought_coef, reward_share=opts.reward_share, other_cards=opts.other_cards, reading=opts.reading, preflop_carry=opts.preflop_carry, taught_street=opts.taught_street, entropy_final=opts.entropy_final, pool_fraction=opts.pool, station_fraction=opts.station, device=opts.device, seed=opts.seed)
+                 blocks=opts.blocks, lr=opts.lr, lr_final=opts.lr_final, entropy=opts.entropy, pot_scale=opts.pot_scale, judge=opts.judge, anchor=opts.anchor, anchor_decay=opts.anchor_decay, clip=opts.clip, thought_coef=opts.thought_coef, reward_share=opts.reward_share, options=opts.options, other_cards=opts.other_cards, reading=opts.reading, preflop_carry=opts.preflop_carry, later_carry=opts.later_carry, taught_street=opts.taught_street, entropy_final=opts.entropy_final, pool_fraction=opts.pool, station_fraction=opts.station, device=opts.device, seed=opts.seed)
     if opts.all_formats:
         cfg.stack_bb, cfg.ante_share, cfg.prize_share, cfg.style_share = (5, 300), 0.5, 0.35, 0.4
     if opts.resume:

@@ -57,9 +57,13 @@ class Config:
     thought_coef: float = 0.5    # weight of copying the solver, when there are solved decisions
     reward_share: float = 1.0    # weight of won and lost chips where solved hands teach: two players left, from `taught_street` on
     taught_street: int = 2
+    options: float = 0.0         # before the flop, keep trying every legal option at least this often ...
+    options_until: float = 0.6   # ... at first; the push fades to nothing by this share of the run
+    options_push: float = 0.3
     other_cards: int = 0         # compare each flop, turn and river with this many others and take the luck out of the reward
     reading: float = 0.0         # weight of guessing the opponent's strength, to learn to read their betting (`reading.py`)
     preflop_carry: float = 1.0   # how much of what happens after the flop, beyond its value there, reaches decisions before it
+    later_carry: float = 1.0     # the same for the flop (what happens from the turn on) and the turn (the river)
     pot_scale: float = 0.0       # divide each decision's advantage by pot ** this, so small pots count too
     pool_fraction: float = 0.0   # optional share of tables against a past version (0 = only its current self)
     station_fraction: float = 0.0   # optional share of tables against a player who always check/calls
@@ -84,10 +88,15 @@ def round_size(n: int, up: bool) -> int:
     return next(s for s in sizes if s >= n) if up else max(s for s in sizes if s <= n)
 
 
-def card_luck(net: PokerNet, obs: dict, rows: np.ndarray, before: np.ndarray, others: int, rng, device) -> np.ndarray:
-    """What the board cards that just came are worth to the player to act, beyond the average of `others` that could
-    have come instead (in units of the value estimate). `before` is how many board cards there were. The average
-    over all cards is zero, so taking this out of the reward removes noise and changes nothing else."""
+def untried(logp: torch.Tensor, mask: torch.Tensor, floor: float) -> torch.Tensor:
+    """(n,) how far each decision's legal options are below `floor`, in log-odds, on average. Learning from play alone
+    cannot bring back an option that is almost never chosen: its push shrinks with its chance. This one does not."""
+    return (torch.relu(np.log(floor) - logp.clamp(min=-30)) * mask).sum(dim=1) / mask.sum(dim=1)
+
+
+def board_values(net: PokerNet, obs: dict, rows: np.ndarray, before: np.ndarray, others: int, rng, device) -> np.ndarray:
+    """(rows, 1 + others) value to the player to act with the board cards that just came, and with `others` that could
+    have come instead. `before` is how many board cards there were."""
     spots = {key: np.repeat(obs[key][rows], others + 1, axis=0) for key in OBS_KEYS}
     m, board = len(rows), obs["board"][rows].astype(np.int64)
     order = rng.random((m, others, 53))
@@ -101,7 +110,14 @@ def card_luck(net: PokerNet, obs: dict, rows: np.ndarray, before: np.ndarray, ot
     swapped = np.where(new[:, None], drawn, board[:, None])
     spots["board"].reshape(m, others + 1, 5)[:, 1:] = swapped
     flat = np.arange(m * (others + 1))
-    value = choose(net, spots, np.ones((len(flat), N_ACTIONS), dtype=bool), flat, device)[2].reshape(m, -1)
+    return choose(net, spots, np.ones((len(flat), N_ACTIONS), dtype=bool), flat, device)[2].reshape(m, -1)
+
+
+def card_luck(*args) -> np.ndarray:
+    """What the board cards that just came are worth to the player to act, beyond the average of others that could
+    have come instead (see `board_values`). The average over all cards is zero, so taking this out of the reward
+    removes noise and changes nothing else."""
+    value = board_values(*args)
     return value[:, 0] - value[:, 1:].mean(axis=1)
 
 
@@ -144,6 +160,7 @@ class Trainer:
         self.pool: list = []
         self.target = None           # a frozen network to exploit: every table is one learner seat against it
         self.entropy = cfg.entropy
+        self.trying = 1.0            # how much of the push towards untried options is left
         self.thoughts = None         # solved decisions to learn from (`think.Thoughts`)
         self.judge = Critic(cfg.width, cfg.blocks).to(self.device) if cfg.judge else None
         self.judge_opt = torch.optim.Adam([p for p in self.judge.parameters() if p.requires_grad], lr=cfg.lr, eps=1e-5) if cfg.judge else None
@@ -309,16 +326,19 @@ class Trainer:
 
         # Advantages along each seat's chain of decisions (no discounting within a hand).
         value_arr = np.stack(values)
-        adv = np.zeros_like(value_arr)
-        preflop = np.stack([(board >= 0).sum(axis=1) == 0 for board in store["board"]])
+        # Decisions are judged with less luck (`carry`); the value estimate always learns from what really happened,
+        # so that it cannot come to believe itself.
+        adv, full = np.zeros_like(value_arr), np.zeros_like(value_arr)
+        street = np.stack([(board >= 0).sum(axis=1) for board in store["board"]])
         for s in range(step - 1, -1, -1):
             nxt = next_arr[s]
             has = nxt >= 0
             safe = np.where(has, nxt, 0)
             next_value = np.where(has, value_arr[safe, cols], 0.0)
-            next_adv = np.where(has, adv[safe, cols], 0.0)
-            carry = np.where(preflop[s] & ~preflop[safe, cols], cfg.preflop_carry, 1.0)
-            adv[s] = reward_arr[s] + next_value - value_arr[s] + cfg.lam * carry * next_adv
+            step_gain = reward_arr[s] + next_value - value_arr[s]
+            carry = np.where(street[safe, cols] == street[s], 1.0, np.where(street[s] == 0, cfg.preflop_carry, cfg.later_carry))
+            adv[s] = step_gain + cfg.lam * carry * np.where(has, adv[safe, cols], 0.0)
+            full[s] = step_gain + cfg.lam * np.where(has, full[safe, cols], 0.0)
 
         valid = np.stack(valids)
         extra = {}
@@ -328,6 +348,7 @@ class Trainer:
             mine = lambda values: np.take_along_axis(values, who, axis=2)[..., 0]
             expected = mine(np.stack(judged["expected"]))
             noisy, adv = adv, (mine(worth) - expected) * valid
+            full = adv
             value_arr = expected
             known = np.stack(judged["active"])
             players = np.broadcast_to(env.players_of, known.shape)[known]
@@ -340,7 +361,7 @@ class Trainer:
         scale = np.maximum(np.stack(pots)[valid] / cfg.bb, 1.0) ** cfg.pot_scale
         batch.update(
             mask=np.stack(masks)[valid], action=np.stack(actions)[valid], logp=np.stack(logps)[valid],
-            adv=adv[valid] / scale.astype(np.float32), ret=(adv + value_arr)[valid], adv_raw=adv[valid],
+            adv=adv[valid] / scale.astype(np.float32), ret=(full + value_arr)[valid], adv_raw=full[valid],
         )
         batch.update(extra)
         self.hands += hands
@@ -403,7 +424,7 @@ class Trainer:
         if lesson and self.judged <= cfg.judge_first:        # play waits until the judge knows something
             self.updates += 1
             return {"policy": 0.0, "value": judge_error, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0,
-                    "pull": 0.0, "reading": 0.0, "explained": 0.0, "noise": noise}
+                    "pull": 0.0, "reading": 0.0, "untried": 0.0, "explained": 0.0, "noise": noise}
         # The rollout stays in main memory; only one minibatch at a time goes to the GPU.
         data = to_tensors(batch, "cpu")
         data["mask"] = torch.from_numpy(batch["mask"])
@@ -414,7 +435,7 @@ class Trainer:
         adv_all = torch.from_numpy(batch["adv"])
         data["adv"] = (adv_all - adv_all.mean()) / (adv_all.std() + 1e-8)
 
-        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "pull": 0.0, "reading": 0.0, "n": 0}
+        stats = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "change": 0.0, "clipped": 0.0, "copying": 0.0, "pull": 0.0, "reading": 0.0, "untried": 0.0, "n": 0}
         if self.thoughts and (self.thoughts.data is None or self.updates % 20 == 0):
             self.thoughts.refresh()          # new solved hands may have arrived
         lessons = self.thoughts is not None and self.thoughts.data is not None
@@ -443,6 +464,11 @@ class Trainer:
                 entropy = -(probs * logp_all.clamp(min=-30)).sum(dim=1).mean()
                 value_loss = torch.nn.functional.smooth_l1_loss(value, mb["ret"]) if value is not None else torch.zeros((), device=dev)
                 loss = -surrogate.mean() + cfg.value_coef * value_loss - self.entropy * entropy
+                if cfg.options and self.trying > 0:
+                    preflop = (mb["board"] < 0).all(dim=1).float()
+                    short = (untried(logp_all, mb["mask"], cfg.options) * preflop).mean()
+                    loss = loss + cfg.options_push * self.trying * short
+                    stats["untried"] += short.item()
                 if self.reader:
                     misread = self.reader.error(inner, mb["strength"])
                     loss = loss + cfg.reading * misread
@@ -489,6 +515,7 @@ class Trainer:
                            (time.time() - start) / (minutes * 60) if minutes else 0.0)
             progress = min(progress, 1.0)
             self.entropy = self.cfg.entropy + (self.cfg.entropy_final - self.cfg.entropy) * progress
+            self.trying = max(1 - progress / self.cfg.options_until, 0.0)
             for group in self.opt.param_groups:
                 group["lr"] = self.cfg.lr + (self.cfg.lr_final - self.cfg.lr) * progress
             self.net.eval()
@@ -507,6 +534,7 @@ class Trainer:
                       + (f"noise {stats['noise'][1]:.3f} (was {stats['noise'][0]:.3f}) | " if stats.get("noise") else "")
                       + (f"from anchor {stats['pull']:.4f} | " if self.slow else "")
                       + (f"from solver {stats['copying']:.3f} | " if self.thoughts else "")
+                      + (f"untried {stats['untried']:.3f} | " if self.cfg.options else "")
                       + (f"misread {stats['reading']:.3f} | " if self.reader else "")
                       + f"{elapsed / 60:5.1f} min", flush=True)
                 if on_log:

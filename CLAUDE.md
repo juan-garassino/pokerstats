@@ -104,10 +104,13 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   `python -m pokerStats.learn.leaks --models A.pt B.pt` (add `--street turn --count 40` for the turn and river; slow).
 - `skills.py` — skills exam (`make skills MODEL=...`): how often a network bluffs, traps, catches bluffs and folds on the river,
   how often balanced play does, and what the difference costs. Every new network takes it, with `leaks.py` and matches.
+- `preflop.py` — exam for play before the flop (`make preflop MODEL=...`): real spots replayed with every option on the same cards; says what
+  better choices would have earned and whether the network ever tries them. `train --options 0.005` keeps every option tried, fading out.
 - `critic.py` — the judge (`train --judge`): a value for every action and seat, for less noisy lessons.
 - `reading.py` — training only: the network also guesses the opponent's strength from their betting (`train --reading 0.1`).
 - `train --other-cards 4 --preflop-carry 0.3` — the reward without card luck: each flop, turn and river is compared with
   others that could have come, and play before the flop is judged mostly by the value of the flop it reaches.
+  `--later-carry 0.3` does the same for the flop and turn. The value estimate always learns from real results, never from the quieter reward.
 - `anchor.py` — stops self-play from circling: updates are pulled towards a slow average of the network (`--anchor 0.2`),
   saved beside the run as `*_avg.pt`, which is the network to keep.
 - `think.py` — learning from its own thinking: hands of self-play that get down to two players are solved from the

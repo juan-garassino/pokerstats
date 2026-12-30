@@ -252,7 +252,7 @@ def test_taking_out_card_luck_changes_no_average():
 
 def test_training_with_card_luck_taken_out():
     trainer = Trainer(Config(players=[2, 3, 6], tables=64, steps=12, width=64, blocks=1, minibatch=512, device="cpu",
-                             other_cards=3, preflop_carry=0.3, prize_share=0.3))
+                             other_cards=3, preflop_carry=0.3, later_carry=0.3, prize_share=0.3))
     trainer.train(updates=3)
     assert trainer.updates == 3 and all(torch.isfinite(p).all() for p in trainer.net.parameters())
 
@@ -268,3 +268,30 @@ def test_learning_to_read_the_opponent():
     again = small_trainer(players=[2, 6], reading=1.0)
     again.restore(trainer.state())
     assert all(torch.equal(a, b) for a, b in zip(again.reader.parameters(), trainer.reader.parameters()))
+
+
+def test_quieter_decisions_leave_the_value_targets_alone():
+    """`carry` changes how decisions are judged, never what the value estimate learns."""
+    batches = [small_trainer(players=[2, 6], preflop_carry=c, later_carry=c).rollout() for c in (1.0, 0.0)]
+    np.testing.assert_allclose(batches[0]["ret"], batches[1]["ret"], atol=1e-6)
+    river = (batches[0]["board"] >= 0).sum(axis=1) == 5
+    np.testing.assert_allclose(batches[0]["adv"][river], batches[1]["adv"][river], atol=1e-6)
+    assert not np.allclose(batches[0]["adv"][~river], batches[1]["adv"][~river])
+
+
+def test_a_dropped_option_is_tried_again_and_the_push_fades():
+    def chance(options):
+        trainer = small_trainer(players=[2, 6], options=options, lr=1e-3)
+        with torch.no_grad():
+            trainer.net.policy[-1].bias[7] = -12.0
+        for _ in range(12):
+            trainer.update(trainer.rollout())
+        batch = trainer.rollout()
+        rows = (batch["board"] < 0).all(axis=1) & batch["mask"][:, 7]
+        with torch.no_grad():
+            logp, _ = trainer.net(to_tensors(batch, "cpu", rows), torch.from_numpy(batch["mask"][rows]), with_value=False)
+        return float(logp[:, 7].exp().mean())
+    assert chance(0.0) < 1e-4 < 5e-4 < chance(0.01)
+    trainer = small_trainer(options=0.01)
+    trainer.train(updates=2)
+    assert trainer.trying < 1 and small_trainer(options=0.01).trying == 1

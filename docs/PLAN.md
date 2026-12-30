@@ -24,6 +24,16 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 - **The reward without card luck** (`--other-cards`, `--preflop-carry`): noise of decisions before the flop 0.235 to 0.102 in real training batches,
   worth about five times more hands. Taking out card luck shifts no average; valuing at the flop is off by about 0.25 BB per starting hand.
 - **Reading the opponent:** exact tracking explains 17.7% of the opponent's strength, the network's inner state about 10%. `--reading` trains this; not yet tried in a long run.
+- **The biggest hole found so far: options that died out before the flop** (`preflop.py`). Replaying `taught_9`'s own spots with every option,
+  better choices would have earned it 201 ± 16 BB/100 at 6 players, nearly all by re-raising a re-raise, which it does 0.4% of the time and which works because
+  its opponents (itself) never learned to defend. Played to the end without any value estimate the gain is still there: +4.5 ± 0.6 BB per such spot.
+  `all_sizes_9`, trained with more exploration, does not have it. An entropy bonus cannot revive such options (its push shrinks with their chance), so
+  `--options` pushes every option back above a floor and fades out.
+- **Checks on the quieter reward:** the value estimate explains real results as well as before (15.1% against 15.2% before the flop). The training log's
+  "explained" is higher only because its targets hold less luck. Flop and turn decisions valued at the next street need 7.1x and 3.7x fewer hands.
+- **Did not help:** a learned guess of the opponent's strength stops at 10.5% whatever the number of hands (exact tracking 18.4%); blocking cards explain
+  only 1-4% of which hands to bluff with; the solver's answers are stable (94-99%). Telling the network both sides' ranges brings it 17% closer to balanced play
+  on new rivers, but needs exact tracking during training (about half the speed): a job for the new computer.
 - **Skills exam** (`skills.py`, 60 rivers; network / balanced play, cost in % of the pot): `taught_9` bluffs weak hands 35 / 29 (2.8), bets very strong hands
   77 / 80 (1.9), catches bluffs 43 / 42 (1.5), folds weak hands to a bet 79 / 86 (1.2), raises very strong hands 92 / 99 (2.3). `all_sizes_9` paid 6.6, 1.0, 3.0, 6.5 and 5.8.
   Choosing *which* weak hands to bluff with: 0.52 (0.16 before; 1 is balanced play). This is the biggest gap left on the river.

@@ -81,6 +81,10 @@ lessons:
 skills:
 	uv run --no-sync python -m pokerStats.learn.skills --models $(or $(MODEL),models/taught_9.pt)
 
+# What better choices before the flop would have earned
+preflop:
+	uv run --no-sync python -m pokerStats.learn.preflop --models $(or $(MODEL),models/taught_9.pt) --players $(or $(PLAYERS),6)
+
 MINUTES ?= 30
 train-mini:
 	uv run python -m pokerStats.learn.train --players $(or $(PLAYERS),2) --minutes $(MINUTES) --out checkpoints/mini_$(or $(PLAYERS),2)p.pt
@@ -100,7 +104,7 @@ learn-test:
 search-match:
 	uv run python -m pokerStats.learn.search --model $(or $(MODEL),models/taught_9.pt) --decks $(or $(DECKS),1000)
 
-.PHONY: train-more lessons skills search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
+.PHONY: train-more lessons skills preflop search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
 
 # ----------------------------------
 #          RL TRAINING
