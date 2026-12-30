@@ -1,11 +1,10 @@
 # PokerStars AI — CLAUDE.md
 
-This is an autonomous poker agent that:
-1. Reads the PokerStars screen via YOLO card detection + OCR
-2. Tracks opponents by name, builds a bluff/stat profile per player
-3. Makes decisions using a GTO rule engine OR a trained PPO policy
-4. Controls the PokerStars UI with pyautogui (human-like timing)
-5. Trains a self-play RL agent via a custom Gym environment
+A No-Limit Hold'em player for 2 to 9 players that learns by self-play and from hands it solved itself. **Read `HANDOFF.md` first**: goal, state, what was learned, next steps and the
+rules agreed for the project. The live work is `engine/` and `pokerStats/learn/`, described under "Rust engine" below.
+
+Everything from "Key data types" on, and the `reference/` files, describe the first version (screen reading and the old trainers). It is kept for reference and is not being worked on;
+reading or operating tables on real poker sites is out of scope.
 
 ---
 
@@ -125,6 +124,8 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
   two networks at every table size and format.
 - `scripts/average.py` — keeps a running average of a network while it trains (`*_avg.pt`), stronger than the latest
   version when self-play circles.
+- `scripts/duel.py NEW OLD` (`make duel`) — cash and prize matches at 2, 6 and 9 players. `scripts/ahead.py` — what thinking ahead (`imagine.py`) is worth on the
+  same cards. `make speed` — training speed of this computer.
 - `scripts/referee.py` — scores a run against a reference network while it trains, keeps the strongest version
   (`*_best.pt`) and stops the run after two clear losses in a row. Use it for every long run. The training log's
   `explained` (share of results the value estimate predicts), `change` (KL per update) and `clipped` show its health.
@@ -133,18 +134,18 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 - `train.py` — CLI: `make train-mini`, or `python -m pokerStats.learn.train --players 2 --minutes 30`.
   `--players 2 3 4 5 6 7 8 9` (`make train-all`) trains one network for all table sizes; `--resume` continues
   a run exactly where it stopped (checkpoints hold the optimiser and schedule); `--weights-only` starts a new
-  schedule from its weights. `make train-more` starts or continues the long run (`checkpoints/self1.pt`).
+  schedule from its weights. `make train-more` starts or continues the long run (`checkpoints/next.pt`).
 
 `scripts/gpu_train.sh MINUTES [CHECKPOINT]` sets up a fresh Linux GPU machine and trains all table
 sizes with a larger network. Finished networks go in `models/` (in git, under 50 MB each); work in
 progress stays in `checkpoints/`, which is gitignored. Only add a network once it is finished: every version stays
-in the history. `models/all_sizes_9.pt` is the reference (335.6M hands, all table sizes). `models/taught_9.pt` is the best so far;
+in the history. `models/all_sizes_9.pt` is the reference (335.6M hands, all table sizes). `models/quiet_9.pt` is the best so far (`taught_9.pt` is the one before it);
 `models/leaf.pt` values hands at the end of the flop for search.
 
 Tests: `tests/test_learn.py`, `tests/test_search.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
 `pokerStats/rl/poker_env.py`, whose betting rules are wrong; do not build new work on it.
 
-The current plan, status and how to resume on another computer are in `docs/PLAN.md`; keep it up to date.
+How to resume on another computer is in `HANDOFF.md`, the plan and all measurements in `docs/PLAN.md`; keep both up to date.
 
 ### Reference folder policy
 `reference/` is the target architecture — read-only source of truth. When modifying code in `pokerStats/`, use reference files for data types, interfaces, and patterns. Do not copy them directly — adapt their logic to the existing `pokerStats/` structure. Example: `"refactor pokerStats/detector.py to use the GameState interface from reference/pokerstars_detector.py"`

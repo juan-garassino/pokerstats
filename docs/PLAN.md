@@ -1,5 +1,7 @@
 # Alpha poker player: status and next steps (30 December 2026)
 
+To continue on another computer, start with `HANDOFF.md`: it has the short version of everything here.
+
 ## The night of 29 to 30 December: what holds the network back
 Everything here is about the leak tests (share of the pot a perfect opponent wins; lower is better).
 - **The main run got worse after 22:41.** River leak 17.3% then, 21.4% at 00:14 (+4.1 ± 0.6); turn leak 36.2%, then 43.7% (+7.5 ± 1.5). Its version of 22:41 (`main_avg_best.pt`) was kept and the run stopped at 183 minutes.
@@ -46,10 +48,13 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
   (distance to balanced fold/call/raise 0.186 against 0.174). `think --free-sizes SHARE` draws other sizes for each solve; off, because it would gain little now.
 - Preflop exam, 6 players, averaged networks: `taught_9` 202 ± 15, third run 51 ± 13, fourth run after 50 minutes 36 ± 12 (nothing measurable left in untried options). Compare averaged
   networks only: the raw network of the fourth run gives 128, because it is being pushed to explore.
-- Thinking ahead before the flop and with 3+ players (`imagine.py`): built and tested, 0.5 s per decision. Not yet shown to win more; a comparison on the same cards is
-  running against its own network and against `all_sizes_9`. If it wins on both, its answers become lessons for the network, as the solver's already are.
-- Running from 12:18: `checkpoints/fourth.pt`, from the third run after 100 minutes: quieter reward on every street (`--later-carry 0.3`), `--options 0.005` and more
-  exploration (entropy 0.01 to 0.005), 320 minutes. Watch the preflop exam. Also Slumbot with flop search (`slumbot_long.csv`, network `taught_9`).
+- **`models/quiet_9.pt` is the third run after 100 minutes, the best network.** Exam against `all_sizes_9.pt`: cash +13.1 ± 3.6, +8.5 ± 3.2, +8.7 ± 3.1, +8.6 ± 2.8, +9.8 ± 2.6, +4.9 ± 2.4, +4.3 ± 2.2,
+  +3.3 ± 2.3 at 2 to 9 players; 5-20 BB stacks +10.8 ± 0.8 / +1.6 ± 0.5 / +1.0 ± 0.5 and 200-300 BB +20.6 ± 5.4 / +8.6 ± 3.6 / +9.4 ± 3.3 at 2 / 6 / 9; prize money +13.1 ± 1.8 / +5.8 ± 1.0 at 2 / 6.
+- River leak on 200 spots: `taught_9` 10.5%, `quiet_9` 10.2% (-0.3 ± 0.2), fourth run 9.1% (-1.4 ± 0.3). Turn leak on 48 spots: not measured yet (`taught_9`: 23.3%).
+- **The fourth run** (12:18 to 13:25, from `quiet_9`: `--later-carry 0.3`, `--options 0.005`, entropy 0.01 to 0.005) was stopped at 65 of 320 minutes to change computers, before the push had faded.
+  Its average lost every match against `quiet_9`: cash -2.9 ± 2.3 / -4.1 ± 1.7 / -7.1 ± 1.4, prize money -0.8 ± 1.2 / -2.6 ± 0.7 / -2.5 ± 0.6 at 2 / 6 / 9 players. It was not kept in `models/`.
+- **Slumbot with flop search** (`taught_9`): +16.5 ± 29.6 BB/100 less card luck, -28.9 ± 28.9 raw, 3,827 hands. A draw.
+- Thinking ahead before the flop and with 3+ players (`imagine.py`): built and tested, 0.5 s per decision. the first comparisons were still too short to tell (+21 ± 116 BB/100 over 146 hands).
 
 ## Where we are
 - Search on the turn and river works: +22.0 ± 7.7 BB/100 against the same network without it.
@@ -80,20 +85,14 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 - The long run's lead over `all_sizes_9.pt` levelled off, then slid (+7.8, +6.5, +5.6, +3.9). The average of three of its versions scored about +8, so `scripts/average.py` now keeps a running average (`checkpoints/steady_avg.pt`).
 
 ## Next steps
-1. **Close the gap between studied and new spots** (about 5% against 10.5% on the river): more different situations, above all on the turn and flop, which are slow to solve.
-2. **Search as the teacher on every street:** before the flop and with three or more players still in, the network learns only from the reward.
-3. **A better ruler:** matches against four older networks at 2, 3, 6 and 9 players, a copy trained only to beat ours, and playing without the rarest choices. Tests only, never training.
-4. **One long run on the new computer** with everything that passed. The judge gets another try there. Renting a machine only after asking, with the price.
-5. **Faster search:** 5 seconds on average, never above 15 (flop search now takes about 7, at worst 53; the turn at 6 players 13, at worst 84).
-6. **The exam:** 25,000 hands against Slumbot with most of the card luck removed, then you play it. Last limit, as an experiment: search with three or more players still in.
+In order, with the reasons, in `HANDOFF.md`: finish a run with the options push (hole before the flop under 20 BB/100), the turn leak, prove thinking ahead before the flop and with
+three or more players and then learn from it, ranges as inputs, a bigger network, 25,000 hands against Slumbot, strong human players.
 
-## Moving to the new computer
-- Clone the repo, run `make engine`, then `uv run pytest tests/test_engine.py tests/test_learn.py tests/test_search.py`.
-- Finished networks are in `models/`. `make lessons MODEL=...` makes solved hands (leave it running beside the training); `make train-more` trains with them and starts from `models/taught_9.pt`; add `START=none` to start from zero.
-- Rust and uv must be installed first.
+Also open: faster search, 5 seconds on average and never above 15 (flop search takes about 7, at worst 53; the turn at 6 players 13, at worst 84). Rent a machine only after asking,
+with the price.
 
 ## Docs to update
-- With each step: `docs/PLAN.md`, `CLAUDE.md`, `REPORT.md`, and `README.md` and `Makefile` when commands change.
+- With each step: `HANDOFF.md`, `docs/PLAN.md`, `CLAUDE.md`, `REPORT.md`, and `README.md` and `Makefile` when commands change.
 
 ## Results so far
 - River search against the same network without it: **+15.3 ± 4.1 BB/100** over 40,000 hands.

@@ -59,13 +59,15 @@ watch:
 
 # Long self-play run for all table sizes. Run it again to continue after a stop or a crash.
 # The first time it starts from START if that network is there, otherwise from zero.
-RUN ?= checkpoints/self1.pt
-START ?= models/taught_9.pt
+RUN ?= checkpoints/next.pt
+START ?= models/quiet_9.pt
+# EXTRA adds settings to try, for example EXTRA="--options 0.005"
 # Minutes for the whole run, restarts included
 TOTAL ?= 600
 train-more:
 	uv run --no-sync python -u -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --tables 4096 --all-formats --pot-scale 0.5 \
 		--anchor 0.2 --anchor-decay 0.99 --clip 0.05 --entropy 0.004 --entropy-final 0.002 --lr 2e-4 \
+		--other-cards 4 --preflop-carry 0.3 $(EXTRA) \
 		$(if $(wildcard $(LESSONS)/*.npz),--thoughts $(LESSONS) --thought-coef 1.0 --reward-share 0.1) \
 		--minutes $(TOTAL) --keep-every 120 --out $(RUN) \
 		$(if $(wildcard $(RUN)),--resume $(RUN),$(if $(wildcard $(START)),--resume $(START) --weights-only))
@@ -74,16 +76,31 @@ train-more:
 LESSONS ?= checkpoints/solved
 LEAF ?= models/leaf.pt
 lessons:
-	uv run --no-sync python -m pokerStats.learn.think --model $(or $(MODEL),models/taught_9.pt) --out $(LESSONS) \
+	uv run --no-sync python -m pokerStats.learn.think --model $(or $(MODEL),models/quiet_9.pt) --out $(LESSONS) \
 		$(if $(wildcard $(LEAF)),--leaf $(LEAF)) --minutes $(MINUTES) --workers $(or $(WORKERS),6) --seed $$(date +%s | tail -c 6)
 
 # Bluffing, trapping, bluff-catching and folding on the river, against balanced play
 skills:
-	uv run --no-sync python -m pokerStats.learn.skills --models $(or $(MODEL),models/taught_9.pt)
+	uv run --no-sync python -m pokerStats.learn.skills --models $(or $(MODEL),models/quiet_9.pt)
+
+# A match between two networks: make duel MODEL=new.pt AGAINST=old.pt
+duel:
+	uv run --no-sync python scripts/duel.py $(or $(MODEL),models/quiet_9.pt) $(or $(AGAINST),models/all_sizes_9.pt)
+
+# Scores RUN every 30 minutes while it trains and keeps its strongest version; start it beside train-more
+referee:
+	uv run --no-sync python -u scripts/referee.py --run $(RUN:.pt=_avg.pt) --reference models/all_sizes_9.pt --every 30 --floor -15 \
+		--spots models/river_spots.json --pid $$(pgrep -f "[l]earn.train.*--out $(RUN)" | tail -1)
+
+# Training speed of this computer, in hands per second (3 minutes; TABLES=8192 to try more tables at once)
+speed:
+	uv run --no-sync python -u -m pokerStats.learn.train --players 2 3 4 5 6 7 8 9 --tables $(or $(TABLES),4096) --all-formats --pot-scale 0.5 \
+		--anchor 0.2 --anchor-decay 0.99 --clip 0.05 --other-cards 4 --preflop-carry 0.3 --minutes 3 --eval-every 0 \
+		--resume $(START) --weights-only --out checkpoints/speed.pt
 
 # What better choices before the flop would have earned
 preflop:
-	uv run --no-sync python -m pokerStats.learn.preflop --models $(or $(MODEL),models/taught_9.pt) --players $(or $(PLAYERS),6)
+	uv run --no-sync python -m pokerStats.learn.preflop --models $(or $(MODEL),models/quiet_9.pt) --players $(or $(PLAYERS),6)
 
 MINUTES ?= 30
 train-mini:
@@ -91,7 +108,7 @@ train-mini:
 
 # The trained agent's most notable hands, replayed in the table viewer
 highlights:
-	uv run python -m pokerStats.learn.highlights --model $(or $(MODEL),models/taught_9.pt) --players $(or $(PLAYERS),6)
+	uv run python -m pokerStats.learn.highlights --model $(or $(MODEL),models/quiet_9.pt) --players $(or $(PLAYERS),6)
 
 # One network for every table size from 2 to 9 players
 train-all:
@@ -102,9 +119,9 @@ learn-test:
 
 # The agent thinking on the turn and river against the same network without search
 search-match:
-	uv run python -m pokerStats.learn.search --model $(or $(MODEL),models/taught_9.pt) --decks $(or $(DECKS),1000)
+	uv run python -m pokerStats.learn.search --model $(or $(MODEL),models/quiet_9.pt) --decks $(or $(DECKS),1000)
 
-.PHONY: train-more lessons skills preflop search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
+.PHONY: train-more lessons skills preflop duel referee speed search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
 
 # ----------------------------------
 #          RL TRAINING
