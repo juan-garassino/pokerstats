@@ -42,7 +42,8 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 - **The quieter reward won.** `third.pt` against `second.pt`: same start, same 100 minutes, only the reward changed. Gain over that start (`taught_9`): +8.3 ± 2.3 / +4.2 ± 1.6 /
   +2.8 ± 1.3 BB/100 in cash at 2 / 6 / 9 players and +2.7 ± 1.1 / +1.9 ± 0.7 for prize money at 2 / 6; the second run gained +3.1, +3.9, +0.8, +1.3 and +0.3.
 - Re-raising after the flop is close to balanced on the river (very strong hands 90%, balanced 100%, cost 3.3% of the pot; `all_sizes_9` 61%, 23%).
-- Lessons offer few sizes (raises of 0.75 pot, all-in from the third raise on). To try: other bet and raise sizes in every lesson, so it learns to use and answer any size.
+- Bet sizes: lessons offer few (raises of 0.75 pot, all-in from the third raise on), yet the network answers sizes it was never taught almost as well
+  (distance to balanced fold/call/raise 0.186 against 0.174). `think --free-sizes SHARE` draws other sizes for each solve; off, because it would gain little now.
 - Running from 12:18: `checkpoints/fourth.pt`, from the third run after 100 minutes: quieter reward on every street (`--later-carry 0.3`), `--options 0.005` and more
   exploration (entropy 0.01 to 0.005), 320 minutes. Watch the preflop exam. Also Slumbot with flop search (`slumbot_long.csv`, network `taught_9`).
 

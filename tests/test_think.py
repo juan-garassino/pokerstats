@@ -106,3 +106,15 @@ def test_every_street_gets_its_share_of_a_batch():
                      "odds": np.zeros((100, 2, 13), dtype=np.uint8)}
     cards = (thoughts.batch(400, "cpu")["board"] >= 0).sum(dim=1)
     assert [int((cards == n).sum()) for n in (3, 4, 5)] == [100, 100, 200]
+
+
+def test_free_sizes_teach_more_options():
+    rng = np.random.default_rng(0)
+    net, found = PokerNet(32, 1).eval(), {False: np.zeros(14), True: np.zeros(14)}
+    before = [(1, 0)] * 6
+    spot = {"stacks": [5000, 5000], "deck": [0, 5, 10, 15, 20, 25, 30, 35, 40], "button": 0, "ante": 0}
+    for free in found:
+        for _ in range(4):
+            for one in think.study(net, spot, before, rng, iterations=20, sizes=think.any_sizes(rng) if free else None):
+                found[free] += one["target"][0].sum(axis=0)
+    assert ((found[True] > 0) >= (found[False] > 0)).all() and (found[True] > 0).sum() > (found[False] > 0).sum()

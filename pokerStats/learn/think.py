@@ -82,7 +82,15 @@ def start_of(spot: dict, street: int):
     return None
 
 
-def study(net, spot: dict, before: list, rng, iterations=None, leaf=None) -> list:
+def any_sizes(rng) -> dict:
+    """Bet and raise sizes for one solve, in pots: a small, a medium and a large bet, one raise, sometimes a third raise
+    before only all-in is left. Different every time, so the network learns to use and to answer any size."""
+    draw = lambda low, high: float(np.exp(rng.uniform(np.log(low), np.log(high))))
+    return {"bets": [draw(.2, .45), draw(.5, 1), draw(1.1, 2.5)], "raises": [draw(.4, 1.3)], "later_bets": [draw(.4, 1.2)],
+            "max_raises": int(rng.choice([2, 3], p=[.7, .3]))}
+
+
+def study(net, spot: dict, before: list, rng, iterations=None, leaf=None, sizes: dict = None) -> list:
     """Solve a street and return a lesson for every decision in it that balanced play can reach, whether
     or not it was played this time."""
     deal = (spot["stacks"], spot["deck"], spot["button"], 50, 100, spot["ante"])
@@ -92,7 +100,7 @@ def study(net, spot: dict, before: list, rng, iterations=None, leaf=None) -> lis
         reader.observe(NAMES[kind], amount)
     street = reader.game.street
     ranges = reader.ranges[reader.live]
-    solver = pokerengine.Solver(reader.root, ranges, leaf=leaf if street == 1 else None)
+    solver = pokerengine.Solver(reader.root, ranges, leaf=leaf if street == 1 else None, **(sizes or {}))
     solver.run(iterations or STUDY_ROUNDS[street], slip=SLIP)
     ranges = ranges / ranges.sum(axis=1, keepdims=True)
     out, todo = [], [((), ranges)]
@@ -143,7 +151,7 @@ def lesson(obs: dict, actions: list, probs: np.ndarray, weight: np.ndarray, held
 
 
 def _work(job: tuple) -> dict:
-    model, folder, seed, minutes, shares, leaf = job
+    model, folder, seed, minutes, shares, leaf, free = job
     torch.set_num_threads(1)
     net = load(model)[0].eval()
     values = _leaf(leaf)
@@ -164,7 +172,7 @@ def _work(job: tuple) -> dict:
                 continue
             start = time.time()
             try:
-                more = study(net, *waiting[street].pop(), rng, leaf=values)
+                more = study(net, *waiting[street].pop(), rng, leaf=values, sizes=any_sizes(rng) if rng.random() < free else None)
             except ValueError:      # the two ranges block each other completely
                 more = []
             spent[street] += time.time() - start
@@ -179,13 +187,14 @@ def _work(job: tuple) -> dict:
     return total
 
 
-def think(model: str, folder: str, minutes: float, workers: int = 4, seed: int = 0, shares: dict = None, leaf: str = None) -> dict:
+def think(model: str, folder: str, minutes: float, workers: int = 4, seed: int = 0, shares: dict = None, leaf: str = None,
+          free_sizes: float = 0.0) -> dict:
     """Returns how many decisions were solved on each street. `shares` splits the solving time over streets
-    (3 river, 2 turn, 1 flop); the flop needs `leaf`."""
+    (3 river, 2 turn, 1 flop); the flop needs `leaf`. `free_sizes` is the share of solves with other bet sizes."""
     shares = {s: x for s, x in (shares or SHARES).items() if x > 0 and (s > 1 or leaf)}
     os.environ["RAYON_NUM_THREADS"] = "1"
     Path(folder).mkdir(parents=True, exist_ok=True)
-    jobs = [(model, folder, seed * 1000 + k, minutes, shares, leaf) for k in range(workers)]
+    jobs = [(model, folder, seed * 1000 + k, minutes, shares, leaf, free_sizes) for k in range(workers)]
     with mp.get_context("spawn").Pool(workers) as pool:
         done = pool.map(_work, jobs)
     return {street: sum(d[street] for d in done) for street in shares}
@@ -250,10 +259,11 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--shares", type=float, nargs=3, default=[SHARES[1], SHARES[2], SHARES[3]], metavar=("FLOP", "TURN", "RIVER"),
                         help="how to split the solving time")
+    parser.add_argument("--free-sizes", type=float, default=0.0, metavar="SHARE", help="share of solves with bet sizes drawn at random")
     parser.add_argument("--leaf", default=None, help="network from pokerStats.learn.leaf, needed for the flop")
     parser.add_argument("--seed", type=int, default=0, help="use a new one each time you collect more")
     opts = parser.parse_args()
-    done = think(opts.model, opts.out, opts.minutes, opts.workers, opts.seed, dict(zip((1, 2, 3), opts.shares)), opts.leaf)
+    done = think(opts.model, opts.out, opts.minutes, opts.workers, opts.seed, dict(zip((1, 2, 3), opts.shares)), opts.leaf, opts.free_sizes)
     print(f"decisions solved in {opts.out}: river {done.get(3, 0):,}, turn {done.get(2, 0):,}, flop {done.get(1, 0):,}")
 
 
