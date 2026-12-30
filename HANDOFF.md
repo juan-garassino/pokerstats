@@ -11,7 +11,7 @@ It is not there yet. This page says how to start, what we have, what we learned,
    uv sync
    uv run --no-sync pytest tests/test_engine.py tests/test_learn.py tests/test_search.py tests/test_think.py tests/test_imagine.py tests/test_preflop.py -q
    ```
-2. Measure the computer before planning around it: `make speed`, then `make speed TABLES=8192` and `TABLES=16384`. Keep the fastest that fits in memory. The old computer (M4 Pro, 24 GB) did about 1,000 to 1,400 hands per second with 4,096 tables, while sharing its processor with lessons and tests.
+2. Measure the computer before planning around it: `make speed`, then `make speed TABLES=8192` and `TABLES=16384`. Keep the fastest that fits in memory. The old computer (M4 Pro, 24 GB) showed about 750 to 1,400 hands per second with 4,096 tables, always while busy with other work; `make speed` itself gave 743.
 3. Start the three jobs, each in its own terminal. The lessons come first because they are not in git and training needs them:
    ```bash
    make lessons MINUTES=600        # solves hands all the time
