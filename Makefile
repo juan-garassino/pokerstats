@@ -60,7 +60,7 @@ watch:
 # Long self-play run for all table sizes. Run it again to continue after a stop or a crash.
 # The first time it starts from START if that network is there, otherwise from zero.
 RUN ?= checkpoints/self1.pt
-START ?= models/all_sizes_9.pt
+START ?= models/taught_9.pt
 # Minutes for the whole run, restarts included
 TOTAL ?= 600
 train-more:
@@ -74,7 +74,7 @@ train-more:
 LESSONS ?= checkpoints/solved
 LEAF ?= models/leaf.pt
 lessons:
-	uv run --no-sync python -m pokerStats.learn.think --model $(or $(MODEL),models/all_sizes_9.pt) --out $(LESSONS) \
+	uv run --no-sync python -m pokerStats.learn.think --model $(or $(MODEL),models/taught_9.pt) --out $(LESSONS) \
 		$(if $(wildcard $(LEAF)),--leaf $(LEAF)) --minutes $(MINUTES) --workers $(or $(WORKERS),6) --seed $$(date +%s | tail -c 6)
 
 MINUTES ?= 30
@@ -83,7 +83,7 @@ train-mini:
 
 # The trained agent's most notable hands, replayed in the table viewer
 highlights:
-	uv run python -m pokerStats.learn.highlights --model $(or $(MODEL),models/all_sizes_9.pt) --players $(or $(PLAYERS),6)
+	uv run python -m pokerStats.learn.highlights --model $(or $(MODEL),models/taught_9.pt) --players $(or $(PLAYERS),6)
 
 # One network for every table size from 2 to 9 players
 train-all:
@@ -94,7 +94,7 @@ learn-test:
 
 # The agent thinking on the turn and river against the same network without search
 search-match:
-	uv run python -m pokerStats.learn.search --model $(or $(MODEL),models/all_sizes_9.pt) --decks $(or $(DECKS),1000)
+	uv run python -m pokerStats.learn.search --model $(or $(MODEL),models/taught_9.pt) --decks $(or $(DECKS),1000)
 
 .PHONY: train-more lessons search-match engine engine-test engine-bench engine-diff watch train-mini train-all learn-test highlights
 

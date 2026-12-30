@@ -9,7 +9,17 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 - On spots never studied, 25 minutes of self-play with the new lessons: 17.3% to 15.3% (-2.0 ± 0.7), matches level with the start. Counting the reward for 10% where lessons teach made no difference to the leak.
 - Did not help: swapping suits, a bigger network (it memorised more), weight decay, adding what each action gives up to the loss, and copying the solver without self-play around it.
 - **Slumbot with flop search** (network from before the lessons): +7.6 ± 20.6 BB/100 compared with Slumbot's own result on the same cards, +5.6 ± 26.6 raw, 4,000 hands. A draw.
-- Running from 03:18: `checkpoints/long.pt` (320 minutes, all formats, lessons on flop, turn and river made all night with its newest version). Scores: `long_referee.log`. The network to keep: `long_avg.pt`.
+- **The long run (03:18 to 08:42) kept improving instead of circling.** Its last average is `models/taught_9.pt`, 55.4M hands, trained from the
+  network of 22:41 with solved flops, turns and rivers made all night by its newest version. Against that network: river leak
+  17.3% to 10.5% (-6.9 ± 0.8, 200 spots), turn leak 35.5% to 23.3% (-12.2 ± 2.8, 47 spots).
+- **Exam against `all_sizes_9.pt`:** ahead in all 20 matches. Cash, BB/100: 2 players +14.8 ± 3.6, 3 +7.8 ± 3.1, 4 +5.8 ± 3.0, 5 +14.1 ± 2.7,
+  6 +9.1 ± 2.6, 7 +7.3 ± 2.3, 8 +3.1 ± 2.2, 9 +3.6 ± 2.2 (8 and 9 players are not certain yet). Prize money +14.5 ± 1.7 / +6.5 ± 1.0 / +6.1 ± 0.8 at
+  2 / 6 / 9 players; whole tournaments +1.9% ± 1.5 at 6 players, +5.2% ± 1.2 at 9.
+- **Remembering how opponents play is worth** +16 ± 8 (raise too much), +12 ± 5 (fold too much) with 2 players, +10 ± 5 (raise too much) with 6.
+  The habit test used to let the opponent remember as well, which hid this; earlier habit numbers are not comparable.
+- **Apple GPUs keep compiled code for every batch size**, which filled 16 GB in two hours; batches now come in few sizes.
+- Running from 08:52: `checkpoints/second.pt`, the same recipe from `taught_9.pt` with the learning rate back up (320 minutes, scores in
+  `second_referee.log`), and 4,000 or more hands against Slumbot with flop search.
 
 ## Where we are
 - Search on the turn and river works: +22.0 ± 7.7 BB/100 against the same network without it.
@@ -40,7 +50,7 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 - The long run's lead over `all_sizes_9.pt` levelled off, then slid (+7.8, +6.5, +5.6, +3.9). The average of three of its versions scored about +8, so `scripts/average.py` now keeps a running average (`checkpoints/steady_avg.pt`).
 
 ## Next steps
-1. **Close the gap between studied and new spots** (about 5% against 15% on the river): more different situations, above all on the turn and flop, which are slow to solve.
+1. **Close the gap between studied and new spots** (about 5% against 10.5% on the river): more different situations, above all on the turn and flop, which are slow to solve.
 2. **Search as the teacher on every street:** before the flop and with three or more players still in, the network learns only from the reward.
 3. **A better ruler:** matches against four older networks at 2, 3, 6 and 9 players, a copy trained only to beat ours, and playing without the rarest choices. Tests only, never training.
 4. **One long run on the new computer** with everything that passed. The judge gets another try there. Renting a machine only after asking, with the price.
@@ -49,7 +59,7 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 
 ## Moving to the new computer
 - Clone the repo, run `make engine`, then `uv run pytest tests/test_engine.py tests/test_learn.py tests/test_search.py`.
-- Finished networks are in `models/`. `make lessons MODEL=...` makes solved hands (leave it running beside the training); `make train-more` trains with them and starts from `models/all_sizes_9.pt`; add `START=none` to start from zero.
+- Finished networks are in `models/`. `make lessons MODEL=...` makes solved hands (leave it running beside the training); `make train-more` trains with them and starts from `models/taught_9.pt`; add `START=none` to start from zero.
 - Rust and uv must be installed first.
 
 ## Docs to update

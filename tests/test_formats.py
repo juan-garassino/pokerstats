@@ -123,3 +123,22 @@ def test_whole_tournaments_pay_out_everything():
     # Against itself, over both sides of the same games, nothing is won: prizes add up to one.
     owner_a, _, _ = play(a, a, players=4, games=200, hands=4)
     assert abs(owner_a) < 40
+
+
+def test_only_the_player_remembers_opponents_with_habits(monkeypatch):
+    from pokerStats.learn import evaluate
+    from pokerStats.learn.net import HABITS, PokerNet
+    seen, real = {"player": 0.0, "opponent": 0.0}, evaluate.choose
+
+    def spy(net, obs, mask, rows, device, with_value=True, lean=None):
+        who = "player" if lean is None else "opponent"
+        seen[who] = max(seen[who], float(np.abs(obs["seats"][rows][:, :, -HABITS:]).max()))
+        return real(net, obs, mask, rows, device, with_value, lean)
+
+    monkeypatch.setattr(evaluate, "choose", spy)
+    net = PokerNet(32, 1)
+    evaluate.versus_simple(net, net, 2, tables=16, hands_per_table=5, lean=(0, 0, 1.5))
+    assert seen["player"] > 0 and seen["opponent"] == 0
+    seen["player"] = 0.0
+    evaluate.versus_simple(net, net, 2, tables=16, hands_per_table=5, lean=(0, 0, 1.5), remember=False)
+    assert seen["player"] == 0

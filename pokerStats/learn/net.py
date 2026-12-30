@@ -18,6 +18,7 @@ SEATS, SEAT_F, GLOBAL_DIM, SLOTS, HIST_VOCAB = 9, 20, 34, 12, 37   # must match 
 SEAT_DIM, HIST_LEN = SEATS * SEAT_F, 4 * SLOTS
 VALUE_SCALE = 20.0   # value output and targets are payoffs in big blinds divided by this
 OBS_KEYS = ("hole", "board", "opp_hole", "seats", "globals", "hist_code", "hist_f")
+HABITS = 8           # the last seat features: how that player has played so far; zero for a stranger
 ODDS = 13            # must match engine/src/odds.rs
 STEPS = (0, .1, .2, .3, .4, .5, .6, .7, .8, .9, .95, .975, .99, 1)   # finer near the best hands, where it matters
 

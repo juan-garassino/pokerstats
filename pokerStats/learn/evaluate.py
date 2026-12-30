@@ -10,7 +10,7 @@ import pokerengine
 from pokerStats.bots import CALL, FOLD, RAISE, HeuristicBot, View
 from .actions import BAND_NAMES, CALL as A_CALL, FOLD as A_FOLD, legal_bands, to_engine
 from .agent import NetAgent
-from .net import to_tensors
+from .net import HABITS, to_tensors
 from .selfplay import choose
 
 RANKS, SUITS = "23456789TJQKA", "cdhs"
@@ -36,7 +36,8 @@ def versus_simple(net, opponent, players=2, tables=2048, hands_per_table=50, sta
 
     `opponent` is "call" (always check/call), "random" (uniform over legal actions) or another
     network. All-in hands are scored by their average over runouts. `lean` gives the opponents a
-    habit: what to add to their log-odds of (folding, calling, raising). `formats` go to `BatchEnv`
+    habit: what to add to their log-odds of (folding, calling, raising). Opponents with a habit never
+    remember how others play; the network does unless `remember` is off. `formats` go to `BatchEnv`
     (`stack_range`, `ante_share`, `prize_share`).
     """
     rng = np.random.default_rng(seed)
@@ -51,21 +52,21 @@ def versus_simple(net, opponent, players=2, tables=2048, hands_per_table=50, sta
         played[obs["finished"]] += 1
         if (played >= hands_per_table).all():
             return summary(results)
-        if not remember:
-            env.forget()
+        strangers = {**obs, "seats": obs["seats"].copy()}
+        strangers["seats"][:, :, -HABITS:] = 0
         mask, lo, hi = legal_bands(obs)
         hero = obs["seat"] == 0
         action = np.full(tables, A_CALL, dtype=np.int64)
         rows = np.nonzero(hero)[0]
         if len(rows):
-            action[rows] = choose(net, obs, mask, rows, device, with_value=False)[0]
+            action[rows] = choose(net, obs if remember else strangers, mask, rows, device, with_value=False)[0]
         rows = np.nonzero(~hero)[0]
         if len(rows) and opponent == "random":
             weights = mask[rows] / mask[rows].sum(axis=1, keepdims=True)
             action[rows] = (rng.random((len(rows), 1)) > weights.cumsum(axis=1)).sum(axis=1)
         elif len(rows) and opponent != "call":
             action[rows] = choose(
-                opponent, obs, mask, rows, device, with_value=False,
+                opponent, obs if lean is None else strangers, mask, rows, device, with_value=False,
                 lean=None if lean is None else np.tile(np.float32(lean), (len(rows), 1)))[0]
         kind, amount = to_engine(action, obs, lo, hi, rng)
         env.step(kind, amount, auto_reset=True)

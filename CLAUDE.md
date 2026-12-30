@@ -128,7 +128,8 @@ New Python code on top of the engine: `pokerStats/sizing.py` (pot-fraction sizin
 `scripts/gpu_train.sh MINUTES [CHECKPOINT]` sets up a fresh Linux GPU machine and trains all table
 sizes with a larger network. Finished networks go in `models/` (in git, under 50 MB each); work in
 progress stays in `checkpoints/`, which is gitignored. Only add a network once it is finished: every version stays
-in the history. `models/all_sizes_9.pt` is the reference (335.6M hands, all table sizes).
+in the history. `models/all_sizes_9.pt` is the reference (335.6M hands, all table sizes). `models/taught_9.pt` is the best so far;
+`models/leaf.pt` values hands at the end of the flop for search.
 
 Tests: `tests/test_learn.py`, `tests/test_search.py`. `pokerStats/rl` and `pokerStats/cfr` still use the old
 `pokerStats/rl/poker_env.py`, whose betting rules are wrong; do not build new work on it.
