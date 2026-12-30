@@ -229,3 +229,29 @@ def test_batches_come_in_few_sizes():
     up = [round_size(n, up=True) for n in range(1, 5000)]
     assert len(set(up)) < 30 and all(n <= size <= 1.5 * n for n, size in zip(range(1, 5000), up))
     assert [round_size(n, up=False) for n in (1, 5, 6, 7, 8192, 8193)] == [1, 4, 6, 6, 8192, 8192]
+
+
+def test_taking_out_card_luck_changes_no_average():
+    from pokerStats.learn.selfplay import card_luck
+    trainer = Trainer(Config(players=[2, 6], tables=256, steps=12, width=64, blocks=1, device="cpu"))
+    trainer.net.eval()
+    env, rng, found = trainer.env, np.random.default_rng(0), []
+    env.reset()
+    before = np.zeros(256, dtype=np.int64)
+    for _ in range(60):
+        obs = env.encode()
+        cards = (obs["board"] >= 0).sum(axis=1)
+        rows = np.nonzero(obs["active"] & (cards > before))[0]
+        if len(rows):
+            found.append(card_luck(trainer.net, obs, rows, before[rows], 4, rng, "cpu"))
+        before = cards
+        env.step(np.ones(256, dtype=np.int64), np.zeros(256, dtype=np.int64), auto_reset=True)     # everybody calls
+    luck = np.concatenate(found)
+    assert len(luck) > 500 and luck.std() > 0 and abs(luck.mean()) < 4 * luck.std() / len(luck) ** 0.5
+
+
+def test_training_with_card_luck_taken_out():
+    trainer = Trainer(Config(players=[2, 3, 6], tables=64, steps=12, width=64, blocks=1, minibatch=512, device="cpu",
+                             other_cards=3, preflop_carry=0.3, prize_share=0.3))
+    trainer.train(updates=3)
+    assert trainer.updates == 3 and all(torch.isfinite(p).all() for p in trainer.net.parameters())

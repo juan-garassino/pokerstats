@@ -16,7 +16,7 @@ import torch
 
 from .anchor import follow, pull
 from .critic import Critic, by_seat, from_actor, targets
-from .actions import legal_bands, to_engine
+from .actions import N_ACTIONS, legal_bands, to_engine
 from .envs import MAX_PLAYERS, MixedEnv, split_tables
 from .net import GLOBAL_DIM, OBS_KEYS, SEAT_DIM, VALUE_SCALE, PokerNet, pick_device, to_tensors
 
@@ -56,6 +56,8 @@ class Config:
     thought_coef: float = 0.5    # weight of copying the solver, when there are solved decisions
     reward_share: float = 1.0    # weight of won and lost chips where solved hands teach: two players left, from `taught_street` on
     taught_street: int = 2
+    other_cards: int = 0         # compare each flop, turn and river with this many others and take the luck out of the reward
+    preflop_carry: float = 1.0   # how much of what happens after the flop, beyond its value there, reaches decisions before it
     pot_scale: float = 0.0       # divide each decision's advantage by pot ** this, so small pots count too
     pool_fraction: float = 0.0   # optional share of tables against a past version (0 = only its current self)
     station_fraction: float = 0.0   # optional share of tables against a player who always check/calls
@@ -78,6 +80,27 @@ def round_size(n: int, up: bool) -> int:
     size it ever sees, so batches of any size filled the memory (16 GB in two hours)."""
     sizes = [1] + [size for k in range(1, 31) for size in (2 ** k, 3 * 2 ** (k - 1))]
     return next(s for s in sizes if s >= n) if up else max(s for s in sizes if s <= n)
+
+
+def card_luck(net: PokerNet, obs: dict, rows: np.ndarray, before: np.ndarray, others: int, rng, device) -> np.ndarray:
+    """What the board cards that just came are worth to the player to act, beyond the average of `others` that could
+    have come instead (in units of the value estimate). `before` is how many board cards there were. The average
+    over all cards is zero, so taking this out of the reward removes noise and changes nothing else."""
+    spots = {key: np.repeat(obs[key][rows], others + 1, axis=0) for key in OBS_KEYS}
+    m, board = len(rows), obs["board"][rows].astype(np.int64)
+    order = rng.random((m, others, 53))
+    old = np.where(np.arange(5)[None] < before[:, None], board, -1)
+    known = np.concatenate([obs["hole"][rows], obs["opp_hole"][rows].reshape(m, -1), old], axis=1).astype(np.int64)
+    known = np.where(known < 0, 52, known)          # 52 stands for "no card"
+    np.put_along_axis(order, np.repeat(known[:, None], others, axis=1), 2.0, axis=2)
+    order[:, :, 52] = 2.0
+    drawn = np.argsort(order, axis=2)[:, :, :5]
+    new = (board >= 0) & (old < 0)
+    swapped = np.where(new[:, None], drawn, board[:, None])
+    spots["board"].reshape(m, others + 1, 5)[:, 1:] = swapped
+    flat = np.arange(m * (others + 1))
+    value = choose(net, spots, np.ones((len(flat), N_ACTIONS), dtype=bool), flat, device)[2].reshape(m, -1)
+    return value[:, 0] - value[:, 1:].mean(axis=1)
 
 
 @torch.no_grad()
@@ -209,6 +232,7 @@ class Trainer:
         last = np.full((T, n), -1, dtype=np.int64)   # each seat's latest recorded step this hand
         hands = 0
         step = 0
+        cards = np.zeros(T, dtype=np.int64)
         while True:
             obs = env.encode()
             done_tables = np.nonzero(obs["finished"])[0]
@@ -217,13 +241,24 @@ class Trainer:
                 for seat in range(n):
                     at = last[done_tables, seat]
                     has = at >= 0
-                    reward_arr[at[has], done_tables[has]] = obs["final_payoff"][done_tables[has], seat] / VALUE_SCALE
+                    reward_arr[at[has], done_tables[has]] += obs["final_payoff"][done_tables[has], seat] / VALUE_SCALE
                 last[done_tables] = -1
 
             if self.judge:
                 judged["finished"].append(obs["finished"])
                 judged["payoff"].append(obs["final_payoff"] / VALUE_SCALE)
             active = obs["active"]
+            before, cards = cards, (obs["board"] >= 0).sum(axis=1)
+            if cfg.other_cards:
+                still = (obs["seats"][:, :, 0] > 0) & (obs["seats"][:, :, 5] == 0)      # seen from the player to act
+                rows = np.nonzero(active & (cards > before) & (still.sum(axis=1) == 2) & still[:, 0])[0]
+                if len(rows):
+                    luck = card_luck(self.net, obs, rows, before[rows], cfg.other_cards, self.rng, self.device)
+                    first = obs["seat"][rows]
+                    other = (first + still[rows, 1:].argmax(axis=1) + 1) % env.players_of[rows]
+                    for who, gain in ((first, luck), (other, -luck)):      # two players: one's gain is the other's loss
+                        at = last[rows, who]
+                        reward_arr[at[at >= 0], rows[at >= 0]] -= gain[at >= 0]
             if (step >= cfg.steps and not active.any()) or step == room:
                 break
             mask, lo, hi = legal_bands(obs)
@@ -269,13 +304,15 @@ class Trainer:
         # Advantages along each seat's chain of decisions (no discounting within a hand).
         value_arr = np.stack(values)
         adv = np.zeros_like(value_arr)
+        preflop = np.stack([(board >= 0).sum(axis=1) == 0 for board in store["board"]])
         for s in range(step - 1, -1, -1):
             nxt = next_arr[s]
             has = nxt >= 0
             safe = np.where(has, nxt, 0)
             next_value = np.where(has, value_arr[safe, cols], 0.0)
             next_adv = np.where(has, adv[safe, cols], 0.0)
-            adv[s] = reward_arr[s] + next_value - value_arr[s] + cfg.lam * next_adv
+            carry = np.where(preflop[s] & ~preflop[safe, cols], cfg.preflop_carry, 1.0)
+            adv[s] = reward_arr[s] + next_value - value_arr[s] + cfg.lam * carry * next_adv
 
         valid = np.stack(valids)
         extra = {}
