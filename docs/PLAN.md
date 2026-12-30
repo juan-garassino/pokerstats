@@ -44,6 +44,10 @@ Everything here is about the leak tests (share of the pot a perfect opponent win
 - Re-raising after the flop is close to balanced on the river (very strong hands 90%, balanced 100%, cost 3.3% of the pot; `all_sizes_9` 61%, 23%).
 - Bet sizes: lessons offer few (raises of 0.75 pot, all-in from the third raise on), yet the network answers sizes it was never taught almost as well
   (distance to balanced fold/call/raise 0.186 against 0.174). `think --free-sizes SHARE` draws other sizes for each solve; off, because it would gain little now.
+- Preflop exam, 6 players, averaged networks: `taught_9` 202 ± 15, third run 51 ± 13, fourth run after 50 minutes 36 ± 12 (nothing measurable left in untried options). Compare averaged
+  networks only: the raw network of the fourth run gives 128, because it is being pushed to explore.
+- Thinking ahead before the flop and with 3+ players (`imagine.py`): built and tested, 0.5 s per decision. Not yet shown to win more; a comparison on the same cards is
+  running against its own network and against `all_sizes_9`. If it wins on both, its answers become lessons for the network, as the solver's already are.
 - Running from 12:18: `checkpoints/fourth.pt`, from the third run after 100 minutes: quieter reward on every street (`--later-carry 0.3`), `--options 0.005` and more
   exploration (entropy 0.01 to 0.005), 320 minutes. Watch the preflop exam. Also Slumbot with flop search (`slumbot_long.csv`, network `taught_9`).
 
